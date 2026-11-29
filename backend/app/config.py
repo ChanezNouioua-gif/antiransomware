@@ -57,7 +57,11 @@ class Settings(BaseSettings):
     clamav_port: int = 3310
 
     # --- LLM / agents ---
-    llm_model: str = "claude-sonnet-5-5"
+    llm_provider: str = "google"  # google (autres fournisseurs : à ajouter dans agents/llm.py)
+    llm_model: str = "gemini-3.5-flash"
+    google_api_key: SecretStr | None = None
+    llm_requests_per_minute: int = Field(default=10, ge=1)  # limite du fournisseur (palier gratuit)
+    triage_benign_confidence: float = Field(default=0.8, ge=0, le=1)  # confiance min. pour classer en faux positif
     anthropic_api_key: SecretStr | None = None
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
@@ -82,7 +86,7 @@ class Settings(BaseSettings):
             return [Path(p.strip()) for p in v.split(",") if p.strip()]
         return v
 
-    @field_validator("anthropic_api_key", "clamav_socket", "clamav_host", mode="before")
+    @field_validator("anthropic_api_key", "google_api_key", "clamav_socket", "clamav_host", mode="before")
     @classmethod
     def _empty_to_none(cls, v):
         # Une variable vide dans le .env (ANTHROPIC_API_KEY=) doit valoir "non définie"
