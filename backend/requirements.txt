@@ -1,3 +1,5 @@
 langchain-core
 langchain-openai
 langchain-anthropic
+langchain-groq
+langgraph

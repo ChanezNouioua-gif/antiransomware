@@ -1712,8 +1712,9 @@ def generate_draft(
 
 
 def _final_status(state: IncidentState, verdict: Verdict) -> IncidentStatus:
-    if state.get("status") == IncidentStatus.FAILED:
-        return IncidentStatus.FAILED
+    status = state.get("status")
+    if status in (IncidentStatus.FAILED, IncidentStatus.AWAITING_APPROVAL):
+        return status
     if verdict == Verdict.BENIGN:
         return IncidentStatus.FALSE_POSITIVE
     return IncidentStatus.RESOLVED

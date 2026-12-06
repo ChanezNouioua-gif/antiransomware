@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     llm_requests_per_minute: int = Field(default=10, ge=1)  # limite du quota gratuit
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
+    triage_benign_confidence: float = Field(default=0.8, ge=0, le=1)
     agent_max_steps: int = Field(default=8, ge=1)  # garde-fou : tours d'outils max par agent
 
     # --- Persistance ---
