@@ -7,10 +7,17 @@ Usage :
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+# Modèle par défaut selon le fournisseur (utilisé si LLM_MODEL n'est pas défini)
+DEFAULT_MODELS = {
+    "groq": "openai/gpt-oss-120b", # offre gratuite ; vérifier le nom dans la console Groq
+    "grok": "grok-3-mini",  # xAI : crédits payants requis
+    "anthropic": "claude-sonnet-5-5",
+}
 
 
 class Settings(BaseSettings):
@@ -57,8 +64,13 @@ class Settings(BaseSettings):
     clamav_port: int = 3310
 
     # --- LLM / agents ---
-    llm_model: str = "claude-sonnet-5-5"
+    llm_provider: Literal["groq", "grok", "anthropic"] = "groq"  # groq = offre gratuite
+    llm_model: str | None = None  # si vide, DEFAULT_MODELS[llm_provider] est utilisé
+    llm_temperature: float = Field(default=0.0, ge=0, le=2)  # 0 = sortie la plus déterministe
+    groq_api_key: SecretStr | None = None  # console.groq.com (gratuit)
+    xai_api_key: SecretStr | None = None  # console.x.ai (payant)
     anthropic_api_key: SecretStr | None = None
+    llm_requests_per_minute: int = Field(default=10, ge=1)  # limite du quota gratuit
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
     agent_max_steps: int = Field(default=8, ge=1)  # garde-fou : tours d'outils max par agent
@@ -82,11 +94,26 @@ class Settings(BaseSettings):
             return [Path(p.strip()) for p in v.split(",") if p.strip()]
         return v
 
-    @field_validator("anthropic_api_key", "clamav_socket", "clamav_host", mode="before")
+    @field_validator(
+        "groq_api_key",
+        "xai_api_key",
+        "anthropic_api_key",
+        "llm_model",  # LLM_MODEL= vide => modèle par défaut du fournisseur
+        "clamav_socket",
+        "clamav_host",
+        mode="before",
+    )
     @classmethod
     def _empty_to_none(cls, v):
-        # Une variable vide dans le .env (ANTHROPIC_API_KEY=) doit valoir "non définie"
+        # Une variable vide dans le .env (GROQ_API_KEY=) doit valoir "non définie"
         return None if isinstance(v, str) and not v.strip() else v
+
+    # Choisit le modèle par défaut du fournisseur si aucun n'est donné
+    @model_validator(mode="after")
+    def _resolve_llm_model(self):
+        if self.llm_model is None:
+            self.llm_model = DEFAULT_MODELS[self.llm_provider]
+        return self
 
     @property
     def is_prod(self) -> bool:
