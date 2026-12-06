@@ -26,7 +26,7 @@ from langgraph.graph import StateGraph, START, END
 
 from .state import IncidentState
 from .nodes.triage import make_triage_node
-from .nodes.investigator import investigation_node
+from .nodes.investigator import investigator_node
 from .nodes.respondar import response_agent
 
 from app.schemas.enums import IncidentStatus
@@ -41,7 +41,7 @@ class AgentGraph:
 
         # 2. Create and register the agents
         self.graph.add_node("triage", make_triage_node())
-        self.graph.add_node("investigator", investigation_node)
+        self.graph.add_node("investigator", investigator_node)
         self.graph.add_node("responder", response_agent)
 
         # 3. Start with Triage
