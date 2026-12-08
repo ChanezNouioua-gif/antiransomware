@@ -187,5 +187,4 @@ def response_agent(state: IncidentState) -> dict:
         "proposed_actions": proposed_actions,
         "status": new_status,
         "audit_log": [audit_entry],
-        "error": None,
     }

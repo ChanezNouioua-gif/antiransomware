@@ -1,9 +1,4 @@
-"""Configuration centrale, lue depuis les variables d'environnement / le fichier .env.
-
-Usage :
-    from app.config import get_settings
-    settings = get_settings()
-"""
+"""Central configuration loaded from environment variables / .env."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -21,65 +16,74 @@ class Settings(BaseSettings):
     )
 
     # --- Application ---
-    app_env: str = "dev"  # dev | test | prod
+    app_env: str = "dev"
     log_level: str = "INFO"
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
 
-    # --- Sécurité des actions ---
-    # Tant que dry_run est vrai, AUCUNE action de réponse réelle n'est exécutée
-    # (suspension, kill, quarantaine...) : elles sont seulement journalisées.
+    # --- Security ---
     dry_run: bool = True
 
-    # --- Monitor : surveillance ---
+    # --- Monitor ---
     watched_paths: Annotated[list[Path], NoDecode] = [Path("./sandbox/watched")]
     canary_dir: Path = Path("./sandbox/watched/.canary")
-    ignored_patterns: Annotated[list[str], NoDecode] = ["*.tmp", "*.swp", "*.log", "*.pyc"]
+    ignored_patterns: Annotated[list[str], NoDecode] = [
+        "*.tmp", "*.swp", "*.log", "*.pyc"
+    ]
 
-    # --- Monitor : seuils de détection ---
-    window_seconds: float = Field(default=5.0, gt=0)        # fenêtre glissante d'agrégation
-    dedup_cooldown_seconds: float = Field(default=60.0, ge=0)  # pas de nouvelle alerte pour le même PID
-    min_files_modified: int = Field(default=20, ge=1)       # fichiers modifiés par fenêtre
-    entropy_threshold: float = Field(default=7.5, ge=0, le=8)  # bits/octet : au-dessus = chiffré/compressé
-    entropy_sample_bytes: int = Field(default=65536, ge=1024)  # octets lus pour calculer l'entropie
+    # --- Detection thresholds ---
+    window_seconds: float = Field(default=5.0, gt=0)
+    dedup_cooldown_seconds: float = Field(default=60.0, ge=0)
+    min_files_modified: int = Field(default=20, ge=1)
+    entropy_threshold: float = Field(default=7.5, ge=0, le=8)
+    entropy_sample_bytes: int = Field(default=65536, ge=1024)
     min_rename_count: int = Field(default=10, ge=1)
-    write_rate_threshold: float = Field(default=30.0, gt=0)    # modifications / seconde
+    write_rate_threshold: float = Field(default=30.0, gt=0)
 
-    # --- Intégrité ---
+    # --- Integrity ---
     baseline_db_path: Path = Path("./data/baseline.db")
-    baseline_hmac_key: SecretStr = SecretStr("change-me")  # protège la baseline contre la falsification
+    baseline_hmac_key: SecretStr = SecretStr("change-me")
 
-    # --- ClamAV (daemon clamd) ---
+    # --- ClamAV ---
     clamav_enabled: bool = True
     clamav_socket: str | None = "/var/run/clamav/clamd.ctl"
     clamav_host: str | None = None
     clamav_port: int = 3310
 
-    # --- LLM / agents ---
+    # --- LLM / Agents ---
 
-    llm_provider: str = "google"  # google | anthropic | openai (sélectionné dans core/llm.py)
-    llm_model: str = "gemini-2.5-flash"  # vérifie le nom exact dans Google AI Studio
+    # Triage
+    triage_llm_provider: str = "google"
+    triage_llm_model: str = "gemini-2.5-flash"
+
+    # Investigator
+    investigator_llm_provider: str = "anthropic"
+    investigator_llm_model: str = ""
+
+    # Reporter
+    reporter_llm_provider: str = "groq"
+    reporter_llm_model: str = ""
+
+    # API Keys
     google_api_key: SecretStr | None = None
-
-   """  llm_provider: str = "google"  # google (autres fournisseurs : à ajouter dans agents/llm.py)
-    llm_model: str = "gemini-3.5-flash"
-    google_api_key: SecretStr | None = None
-    llm_requests_per_minute: int = Field(default=10, ge=1)  # limite du fournisseur (palier gratuit)
-    triage_benign_confidence: float = Field(default=0.8, ge=0, le=1)  # confiance min. pour classer en faux positif """
-
     anthropic_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+
+    # Shared LLM settings
+    llm_temperature: float = Field(default=0.0, ge=0, le=2)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
-    # Palier gratuit : quotas bas. On limite le débit côté client pour éviter les erreurs 429.
     llm_requests_per_minute: int = Field(default=10, ge=1)
     llm_max_retries: int = Field(default=2, ge=0)
-    agent_max_steps: int = Field(default=8, ge=1)  # garde-fou : tours d'outils max par agent
 
-    # --- Persistance ---
+    # Agent settings
+    agent_max_steps: int = Field(default=8, ge=1)
+    triage_benign_confidence: float = Field(default=0.8, ge=0, le=1)
+
+    # --- Persistence ---
     database_url: str = "sqlite+aiosqlite:///./data/antiransom.db"
-    checkpoint_db_path: Path = Path("./data/checkpoints.db")  # checkpointer LangGraph
+    checkpoint_db_path: Path = Path("./data/checkpoints.db")
 
-    # Listes passées en variable d'env sous forme "a,b,c"
     @field_validator("cors_origins", "ignored_patterns", mode="before")
     @classmethod
     def _split_csv(cls, v):
@@ -94,13 +98,16 @@ class Settings(BaseSettings):
             return [Path(p.strip()) for p in v.split(",") if p.strip()]
         return v
 
-
-    # @field_validator("google_api_key", "anthropic_api_key", "clamav_socket", "clamav_host", mode="before")
-
-    @field_validator("anthropic_api_key", "google_api_key", "clamav_socket", "clamav_host", mode="before")
+    @field_validator(
+        "google_api_key",
+        "anthropic_api_key",
+        "groq_api_key",
+        "clamav_socket",
+        "clamav_host",
+        mode="before",
+    )
     @classmethod
     def _empty_to_none(cls, v):
-        # Une variable vide dans le .env (ANTHROPIC_API_KEY=) doit valoir "non définie"
         return None if isinstance(v, str) and not v.strip() else v
 
     @property

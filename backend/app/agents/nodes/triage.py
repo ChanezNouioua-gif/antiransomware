@@ -84,7 +84,8 @@ def make_triage_node(
     avec un message clair, et non au milieu d'un incident.
     """
     settings = settings or get_settings()
-    structured = (llm or get_llm(settings)).with_structured_output(TriageResult)
+    #structured = (llm or get_llm(settings)).with_structured_output(TriageResult)
+    structured = (llm or get_llm("triage", settings)).with_structured_output(TriageResult)
 
     def triage_node(state: IncidentState) -> dict:
         alert = state["alert"]

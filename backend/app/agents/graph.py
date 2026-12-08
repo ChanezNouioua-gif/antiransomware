@@ -1,79 +1,47 @@
-""" from langgraph.graph import StateGraph, START, END
-from .state import  IncidentState
-from .nodes import reporter , investigator , respondar , tirage
-class AgentGraph():
-    def __init__(self):
-         agents = [ 
-               ("tirage", tirage),
-                 ("investigator", investigator),
-                     ("reporter", reporter)
-                   ]
-         self.graph = StateGraph(IncidentState)
-         for name, agent in agents:
-              self.graph.add_node(name, agent)
+"""LangGraph workflow that connects triage, investigation, response and reporting."""
 
-         agent_names = [name for name, agent in agents]
-         self.graph.add_edge(START, agent_names[0])
-         for current, next_agent in zip(agent_names, agent_names[1:]):
-               self.graph.add_edge(current, next_agent)
+from langgraph.graph import END, START, StateGraph
 
-         self.graph.add_edge(agent_names[-1], END)
-         self.app = self.graph.compile() """
+from app.agents.nodes.investigator import make_investigator_node
+from app.agents.nodes.reporter import make_reporter_node
+from app.agents.nodes.respondar import response_agent
+from app.agents.nodes.triage import make_triage_node
+from app.agents.state import IncidentState
+from app.config import Settings, get_settings
+from app.schemas import IncidentStatus
 
 
-
-from langgraph.graph import StateGraph, START, END
-
-from .state import IncidentState
-from .nodes.triage import make_triage_node
-from .nodes.investigator import investigator_node
-from .nodes.respondar import response_agent
-
-from app.schemas.enums import IncidentStatus
+def _route_after_triage(state: IncidentState) -> str:
+    if state.get("status") == IncidentStatus.FALSE_POSITIVE:
+        return "report"
+    return "investigator"
 
 
-class AgentGraph:
+def build_graph(*, llm=None, settings: Settings | None = None):
+    """Build the workflow; an injected LLM is shared by all LLM-backed nodes."""
+    resolved_settings = settings or get_settings()
+    workflow = StateGraph(IncidentState)
+    workflow.add_node("triage", make_triage_node(llm=llm, settings=resolved_settings))
+    workflow.add_node(
+        "investigator",
+        make_investigator_node(llm=llm, settings=resolved_settings),
+    )
+    workflow.add_node("response", response_agent)
+    workflow.add_node(
+        "report",
+        make_reporter_node(llm=llm, settings=resolved_settings),
+    )
 
-    def __init__(self):
+    workflow.add_edge(START, "triage")
+    workflow.add_conditional_edges(
+        "triage",
+        _route_after_triage,
+        {"investigator": "investigator", "report": "report"},
+    )
+    workflow.add_edge("investigator", "response")
+    workflow.add_edge("response", "report")
+    workflow.add_edge("report", END)
+    return workflow.compile()
 
-        # 1. Create the graph using our shared state
-        self.graph = StateGraph(IncidentState)
 
-        # 2. Create and register the agents
-        self.graph.add_node("triage", make_triage_node())
-        self.graph.add_node("investigator", investigator_node)
-        self.graph.add_node("responder", response_agent)
-
-        # 3. Start with Triage
-        self.graph.add_edge(START, "triage")
-
-        # 4. Decide what happens after Triage
-        def route_after_triage(state: IncidentState):
-
-            triage_result = state.get("triage")
-
-            if (
-                triage_result is not None
-                and not triage_result.needs_investigation
-            ):
-                return "end"
-
-            return "investigator"
-
-        self.graph.add_conditional_edges(
-            "triage",
-            route_after_triage,
-            {
-                "investigator": "investigator",
-                "end": END
-            }
-        )
-
-        # 5. Continue the investigation and response
-        self.graph.add_edge("investigator", "responder")
-
-        # 6. End temporarily after the Response Agent
-        self.graph.add_edge("responder", END)
-
-        # 7. Compile the graph
-        self.app = self.graph.compile()
+graph = build_graph()

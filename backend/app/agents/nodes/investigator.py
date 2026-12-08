@@ -13,7 +13,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from app.config import get_settings
+from app.agents.state import IncidentState
+from app.config import Settings, get_settings
 from app.schemas.analysis import Finding, InvestigationResult
 from app.schemas.enums import Verdict
 
@@ -203,15 +204,14 @@ def _make_fallback_result(evidence: dict[str, Any]) -> InvestigationResult:
     )
 
 
-def _llm_result(evidence: dict[str, Any]) -> InvestigationResult:
-    """Invoke Claude via LangChain and require schema-validated output."""
-    from langchain_anthropic import ChatAnthropic
-    settings = get_settings()
-    api_key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else None
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not configured")
-    model = ChatAnthropic(model=settings.llm_model, api_key=api_key, temperature=0,
-                         timeout=settings.llm_timeout_seconds, max_retries=settings.llm_max_retries)
+def _llm_result(
+    evidence: dict[str, Any], llm: Any | None = None, settings: Settings | None = None
+) -> InvestigationResult:
+    """Invoke the configured provider and require schema-validated output."""
+    from app.agents.llm import get_llm
+
+    settings = settings or get_settings()
+    model = llm or get_llm("investigator", settings)
     structured_model = model.with_structured_output(InvestigationResult)
     evidence_text = json.dumps(evidence, ensure_ascii=False, default=str)
     if len(evidence_text) > MAX_EVIDENCE_TEXT_CHARS:
@@ -235,7 +235,9 @@ Evidence JSON:
     result = structured_model.invoke(prompt)
     return result if isinstance(result, InvestigationResult) else InvestigationResult.model_validate(result)
 
-def investigator_node(state: dict[str, Any]) -> dict[str, Any]:
+def investigator_node(
+    state: dict[str, Any], *, llm: Any | None = None, settings: Settings | None = None
+) -> dict[str, Any]:
     """LangGraph node: investigation only, returning updated state fields."""
     alert = state.get("alert")
     if alert is None:
@@ -252,7 +254,7 @@ def investigator_node(state: dict[str, Any]) -> dict[str, Any]:
     try:
         evidence = _prepare_evidence(alert, state.get("triage"), paths)
         try:
-            result, llm_used = _llm_result(evidence), True
+            result, llm_used = _llm_result(evidence, llm=llm, settings=settings), True
         except Exception as exc:
             log.warning("LLM investigation unavailable; deterministic fallback used: %s", exc)
             result, llm_used = _make_fallback_result(evidence), False
@@ -274,3 +276,11 @@ def investigator_node(state: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             pass
         return {"error": f"Investigator failed: {_safe_str(exc, 500)}", "audit_log": audit_entries}
+
+
+def make_investigator_node(llm: Any | None = None, settings: Settings | None = None):
+    """Create an investigator node with an optional shared LLM client."""
+    def run(state: IncidentState) -> dict[str, Any]:
+        return investigator_node(state, llm=llm, settings=settings)
+
+    return run

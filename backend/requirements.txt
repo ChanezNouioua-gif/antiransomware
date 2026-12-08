@@ -1,9 +1,13 @@
 cryptography>=51.0.0
 fastapi>=0.165.1
 httpx>=0.29.0
+
+langchain-core
 langchain-anthropic>=1.8.0
 langchain-google-genai>=4.5.4
+langchain-groq
 langgraph>=1.2.25
+
 psutil>=7.2.2
 pydantic>=2.14.4
 pydantic-settings>=2.16.4
