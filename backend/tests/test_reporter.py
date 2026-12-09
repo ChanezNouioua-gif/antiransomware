@@ -382,7 +382,7 @@ def test_happy_path_llm_report():
     assert generated(update)["mode"] == "llm" and generated(update)["attempts"] == 1
     assert llm.call_count == 1
     assert "error" not in update
-    assert update["status"] == IncidentStatus.RESOLVED
+    assert update["status"] == IncidentStatus.REPORTING
     ts = [t.timestamp for t in report.timeline]
     assert ts == sorted(ts) and all(t.timestamp.tzinfo is not None for t in report.timeline)
 
@@ -657,7 +657,13 @@ def test_prompt_injection_stays_inside_the_evidence_block():
 @pytest.mark.parametrize("verdict,status_in,expected", [
     (Verdict.BENIGN, None, IncidentStatus.FALSE_POSITIVE),
     (Verdict.RANSOMWARE, IncidentStatus.FAILED, IncidentStatus.FAILED),
-    (Verdict.RANSOMWARE, None, IncidentStatus.RESOLVED),
+    (Verdict.RANSOMWARE, IncidentStatus.AWAITING_APPROVAL,
+     IncidentStatus.AWAITING_APPROVAL),
+    (Verdict.RANSOMWARE, IncidentStatus.NEEDS_MANUAL_INTERVENTION,
+     IncidentStatus.NEEDS_MANUAL_INTERVENTION),
+    (Verdict.RANSOMWARE, IncidentStatus.RESPONDING,
+     IncidentStatus.RESPONDING),
+    (Verdict.RANSOMWARE, None, IncidentStatus.REPORTING),
 ])
 def test_final_status(verdict, status_in, expected):
     state = fx.full_incident_state()

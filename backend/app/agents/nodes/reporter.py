@@ -1713,11 +1713,25 @@ def generate_draft(
 
 def _final_status(state: IncidentState, verdict: Verdict) -> IncidentStatus:
     status = state.get("status")
-    if status in (IncidentStatus.FAILED, IncidentStatus.AWAITING_APPROVAL):
+
+    # Preserve workflow failures and pending human intervention.
+    if status in (
+        IncidentStatus.FAILED,
+        IncidentStatus.AWAITING_APPROVAL,
+        IncidentStatus.NEEDS_MANUAL_INTERVENTION,
+    ):
         return status
+
+    # A benign verdict is a false positive.
     if verdict == Verdict.BENIGN:
         return IncidentStatus.FALSE_POSITIVE
-    return IncidentStatus.RESOLVED
+
+    # Reporting a case does not mean the incident was resolved.
+    # Preserve the status established by the previous workflow node.
+    if status is not None:
+        return status
+
+    return IncidentStatus.REPORTING
 
 
 def run_reporter(

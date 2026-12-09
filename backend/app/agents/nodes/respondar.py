@@ -5,7 +5,8 @@ It never executes actions directly.
 """
 
 from app.agents.state import IncidentState
-
+import os
+import psutil
 from app.schemas.enums import (
     ActionType,
     IncidentStatus,
@@ -14,6 +15,47 @@ from app.schemas.enums import (
 
 from app.schemas.response import ProposedAction
 from app.schemas.incident import AuditEntry
+
+
+
+def _is_same_running_process(process) -> bool:
+    """
+    Verify that the process is still running and matches
+    the identity captured in the alert.
+    """
+
+    if process.create_time is None:
+        return False
+
+    try:
+        current = psutil.Process(process.pid)
+
+        if not current.is_running():
+            return False
+
+        if current.status() == psutil.STATUS_ZOMBIE:
+            return False
+
+        if abs(current.create_time() - process.create_time) > 0.01:
+            return False
+
+        if process.exe is not None:
+            current_exe = current.exe()
+
+            if os.path.realpath(current_exe) != os.path.realpath(process.exe):
+                return False
+
+        return True
+
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess,
+    ):
+        return False
+
+
+
 
 
 def _select_actions(state: IncidentState) -> list[ProposedAction]:
@@ -62,8 +104,8 @@ def _select_actions(state: IncidentState) -> list[ProposedAction]:
         if (
             process is not None
             and reflex_action != ActionType.SUSPEND_PROCESS
+            and _is_same_running_process(process)
         ):
-
             actions.append(
                 ProposedAction(
                     action=ActionType.SUSPEND_PROCESS,
@@ -76,42 +118,50 @@ def _select_actions(state: IncidentState) -> list[ProposedAction]:
                 )
             )
 
-        # For confirmed ransomware, propose binary quarantine
-        # only when the executable path is available.
+        # # For confirmed ransomware, propose binary quarantine
+        # # only when the executable path is available.
 
-        if (
-            investigation.verdict == Verdict.RANSOMWARE
-            and process is not None
-            and process.exe is not None
-        ):
+        # if (
+        #     investigation.verdict == Verdict.RANSOMWARE
+        #     and process is not None
+        #     and process.exe is not None
+        # ):
 
-            actions.append(
-                ProposedAction(
-                    action=ActionType.QUARANTINE_BINARY,
-                    target=process.exe,
-                    rationale=(
-                        "The investigation classified the activity "
-                        "as ransomware. Quarantining the identified "
-                        "executable is proposed to prevent further execution."
-                    ),
-                )
-            )
+        #     actions.append(
+        #         ProposedAction(
+        #             action=ActionType.QUARANTINE_BINARY,
+        #             target=process.exe,
+        #             rationale=(
+        #                 "The investigation classified the activity "
+        #                 "as ransomware. Quarantining the identified "
+        #                 "executable is proposed to prevent further execution."
+        #             ),
+        #         )
+        #     )
 
     # --------------------------------------------------
     # Fallback: No applicable action
     # --------------------------------------------------
+    rationale = (
+    "The activity was classified as a threat, but no safe "
+    "response action could be proposed because the required "
+    "process information is unavailable or insufficient. "
+    "Manual investigation and intervention are required."
+    if investigation.verdict in (Verdict.SUSPICIOUS, Verdict.RANSOMWARE)
+    else (
+        "No safe and applicable response action could "
+        "be selected from the available information."
+    )
+)
 
     if not actions:
-
         actions.append(
             ProposedAction(
                 action=ActionType.NO_ACTION,
-                rationale=(
-                    "No safe and applicable response action could "
-                    "be selected from the available information."
-                ),
+                rationale=rationale,
             )
         )
+    
 
     return actions
 
@@ -156,11 +206,22 @@ def response_agent(state: IncidentState) -> dict:
 
     # Step 4: Determine incident status
 
-    new_status = (
-        IncidentStatus.AWAITING_APPROVAL
-        if needs_approval
-        else IncidentStatus.RESPONDING
-    )
+    has_applicable_action = any(
+    action.action != ActionType.NO_ACTION
+    for action in proposed_actions
+)
+
+    if needs_approval:
+        new_status = IncidentStatus.AWAITING_APPROVAL
+
+    elif (
+        investigation.verdict in (Verdict.SUSPICIOUS, Verdict.RANSOMWARE)
+        and not has_applicable_action
+    ):
+        new_status = IncidentStatus.NEEDS_MANUAL_INTERVENTION
+
+    else:
+        new_status = IncidentStatus.RESPONDING
 
     # Step 5: Create audit entry
 

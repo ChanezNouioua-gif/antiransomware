@@ -1,5 +1,7 @@
 import pytest
-
+import os
+import psutil
+import app.agents.nodes.respondar as responder
 from datetime import datetime, timezone
 
 from app.agents.nodes.respondar import response_agent
@@ -26,6 +28,8 @@ from app.schemas.response import ProposedAction
 def create_alert(
     process=True,
     reflex_action=None,
+    create_time=None,
+
 ):
     now = datetime.now(timezone.utc)
 
@@ -38,21 +42,29 @@ def create_alert(
                 pid=4521,
                 name="suspicious.exe",
                 exe="/tmp/suspicious.exe",
+                create_time=create_time,
             )
             if process
             else None
         ),
         signals=DetectionSignals(),
         reflex_action=reflex_action,
+        #create_time=None,
     )
 
 
-def create_state(verdict, process=True, reflex_action=None):
+def create_state(
+    verdict,
+    process=True,
+    reflex_action=None,
+    create_time=None,
+):
 
     alert = create_alert(
-        process=process,
-        reflex_action=reflex_action,
-    )
+    process=process,
+    reflex_action=reflex_action,
+    create_time=create_time,
+)
 
     state = new_state(alert)
 
@@ -67,41 +79,46 @@ def create_state(verdict, process=True, reflex_action=None):
     return state
 
 
-def test_ransomware_response():
-
-    state = create_state(Verdict.RANSOMWARE)
-
-    result = response_agent(state)
-
-    actions = result["proposed_actions"]
-
-    action_types = [a.action for a in actions]
-
-    assert ActionType.SUSPEND_PROCESS in action_types
-    assert ActionType.QUARANTINE_BINARY in action_types
-
-    quarantine = next(
-        a for a in actions
-        if a.action == ActionType.QUARANTINE_BINARY
+def test_ransomware_response(monkeypatch):
+    state = create_state(
+        Verdict.RANSOMWARE,
+        create_time=1234567890.0,
     )
 
-    assert quarantine.requires_approval is True
-    assert quarantine.destructive is True
-
-    assert result["status"] == IncidentStatus.AWAITING_APPROVAL
-
-
-def test_suspicious_activity():
-
-    state = create_state(Verdict.SUSPICIOUS)
+    monkeypatch.setattr(
+        responder,
+        "_is_same_running_process",
+        lambda process: True,
+    )
 
     result = response_agent(state)
 
     actions = result["proposed_actions"]
 
+    assert len(actions) == 1
     assert actions[0].action == ActionType.SUSPEND_PROCESS
+    assert result["status"] == IncidentStatus.RESPONDING
 
 
+def test_suspicious_activity(monkeypatch):
+    state = create_state(
+        Verdict.SUSPICIOUS,
+        create_time=1234567890.0,
+    )
+
+    monkeypatch.setattr(
+        responder,
+        "_is_same_running_process",
+        lambda process: True,
+    )
+
+    result = response_agent(state)
+
+    actions = result["proposed_actions"]
+
+    assert len(actions) == 1
+    assert actions[0].action == ActionType.SUSPEND_PROCESS
+    assert result["status"] == IncidentStatus.RESPONDING
 def test_benign_activity():
 
     state = create_state(Verdict.BENIGN)
@@ -191,3 +208,55 @@ def test_response_only_proposes_actions():
         isinstance(action, ProposedAction)
         for action in result["proposed_actions"]
     )
+
+def test_ransomware_without_process_requires_manual_intervention():
+    state = create_state(Verdict.RANSOMWARE, process=False)
+
+    result = response_agent(state)
+
+    assert len(result["proposed_actions"]) == 1
+    assert result["proposed_actions"][0].action == ActionType.NO_ACTION
+    assert result["status"] == IncidentStatus.NEEDS_MANUAL_INTERVENTION
+    assert "Manual investigation" in result["proposed_actions"][0].rationale  
+
+
+def test_ransomware_with_verified_running_process(monkeypatch):
+    state = create_state(
+        Verdict.RANSOMWARE,
+        create_time=1234567890.0,
+    )
+
+    monkeypatch.setattr(
+        responder,
+        "_is_same_running_process",
+        lambda process: True,
+    )
+
+    result = response_agent(state)
+
+    actions = result["proposed_actions"]
+
+    assert len(actions) == 1
+    assert actions[0].action == ActionType.SUSPEND_PROCESS
+    assert actions[0].target == "4521"
+    assert result["status"] == IncidentStatus.RESPONDING
+
+
+def test_ransomware_with_exited_process():
+    state = create_state(
+        Verdict.RANSOMWARE,
+        create_time=1234567890.0,
+    )
+
+    result = response_agent(state)
+
+    actions = result["proposed_actions"]
+
+    assert len(actions) == 1
+    assert actions[0].action == ActionType.NO_ACTION
+    assert result["status"] == IncidentStatus.NEEDS_MANUAL_INTERVENTION
+
+
+
+
+      

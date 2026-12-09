@@ -23,6 +23,7 @@ class ProcessInfo(BaseModel):
     cmdline: list[str] = Field(default_factory=list)
     username: str | None = None
     parent_pid: int | None = None
+    create_time: float | None = None
 
 
 class FileEventRecord(BaseModel):

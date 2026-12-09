@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+from app.agents.nodes import respondar as responder_module
 from app.agents import graph as graph_module
 from app.agents.nodes import investigator as investigator_module
 from app.agents.state import new_state
@@ -42,6 +42,14 @@ def _disable_external_investigation_tools(monkeypatch) -> None:
 
 def test_graph_runs_triage_investigation_response_and_report(monkeypatch):
     _disable_external_investigation_tools(monkeypatch)
+
+    # Simulate a process that has been verified as running.
+    monkeypatch.setattr(
+        responder_module,
+        "_is_same_running_process",
+        lambda _process: True,
+    )
+
     llm = FakeLLM([
         _triage(Verdict.RANSOMWARE),
         fx.make_investigation(),
@@ -54,12 +62,14 @@ def test_graph_runs_triage_investigation_response_and_report(monkeypatch):
     assert llm.call_count == 3
     assert result["triage"].verdict == Verdict.RANSOMWARE
     assert result["investigation"].verdict == Verdict.RANSOMWARE
-    assert {a.action.value for a in result["proposed_actions"]} == {
+
+    assert [a.action.value for a in result["proposed_actions"]] == [
         "suspend_process",
-        "quarantine_binary",
-    }
-    assert result["status"] == IncidentStatus.AWAITING_APPROVAL
+    ]
+
+    assert result["status"] == IncidentStatus.RESPONDING
     assert result["report"] is not None
+
     assert {
         "triage_completed",
         "investigation_completed",
@@ -67,7 +77,7 @@ def test_graph_runs_triage_investigation_response_and_report(monkeypatch):
         "report_generated",
     } <= {entry.event for entry in result["audit_log"]}
 
-
+    
 def test_confident_benign_triage_skips_investigation_and_response():
     alert = fx.make_alert()
     alert = alert.model_copy(update={
