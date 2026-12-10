@@ -204,6 +204,46 @@ def _make_fallback_result(evidence: dict[str, Any]) -> InvestigationResult:
     )
 
 
+
+def _ensure_findings(
+    result: InvestigationResult,
+    evidence: dict[str, Any],
+) -> InvestigationResult:
+    """Ensure the investigation contains at least one evidence-backed finding."""
+    if result.findings:
+        return result
+
+    alert = evidence.get("alert", {})
+    clamav = evidence.get("clamav", {})
+    baseline = evidence.get("baseline", {})
+
+    observed_evidence = {
+        "triggered_rules": alert.get("triggered_rules", []),
+        "signals": alert.get("signals", {}),
+        "event_path_count": len(evidence.get("event_paths", [])),
+        "clamav_status": clamav.get("status"),
+        "clamav_results_count": len(clamav.get("results", [])),
+        "baseline_status": baseline.get("status"),
+    }
+
+    finding = Finding(
+        tool="evidence_collection",
+        summary=(
+            "Read-only evidence was collected, but the LLM returned no "
+            "structured findings. This finding records the observed "
+            "indicators and evidence-source status without adding "
+            "unsupported conclusions."
+        ),
+        evidence=observed_evidence,
+    )
+
+    log.warning(
+        "Investigator LLM returned no findings; adding evidence-backed finding."
+    )
+
+    return result.model_copy(update={"findings": [finding]})
+
+
 def _llm_result(
     evidence: dict[str, Any], llm: Any | None = None, settings: Settings | None = None
 ) -> InvestigationResult:
@@ -253,11 +293,19 @@ def investigator_node(
         log.warning("Could not construct AuditEntry for investigation_started; check schema.")
     try:
         evidence = _prepare_evidence(alert, state.get("triage"), paths)
+
         try:
-            result, llm_used = _llm_result(evidence, llm=llm, settings=settings), True
+            result, llm_used = _llm_result(
+                evidence, llm=llm, settings=settings
+            ), True
         except Exception as exc:
-            log.warning("LLM investigation unavailable; deterministic fallback used: %s", exc)
+            log.warning(
+                "LLM investigation unavailable; deterministic fallback used: %s",
+                exc,
+            )
             result, llm_used = _make_fallback_result(evidence), False
+
+        result = _ensure_findings(result, evidence)
         try:
             from app.schemas import AuditEntry
             audit_entries.append(AuditEntry(actor="investigator", event="investigation_completed",
