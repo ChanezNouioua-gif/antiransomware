@@ -42,6 +42,3 @@ def build_graph(*, llm=None, settings: Settings | None = None):
     workflow.add_edge("response", "report")
     workflow.add_edge("report", END)
     return workflow.compile()
-
-
-graph = build_graph()

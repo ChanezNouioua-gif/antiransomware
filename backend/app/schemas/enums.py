@@ -25,6 +25,7 @@ class IncidentStatus(str, Enum):
     INVESTIGATING = "investigating"
     AWAITING_APPROVAL = "awaiting_approval"
     RESPONDING = "responding"
+    NEEDS_MANUAL_INTERVENTION = "needs_manual_intervention"
     REPORTING = "reporting"
     RESOLVED = "resolved"
     FALSE_POSITIVE = "false_positive"
@@ -50,15 +51,3 @@ DESTRUCTIVE_ACTIONS: frozenset[ActionType] = frozenset(
         ActionType.RESTORE_FROM_SNAPSHOT,
     }
 )
-
-class IncidentStatus(str, Enum):
-    NEW = "new"
-    TRIAGE = "triage"
-    INVESTIGATING = "investigating"
-    AWAITING_APPROVAL = "awaiting_approval"
-    RESPONDING = "responding"
-    NEEDS_MANUAL_INTERVENTION = "needs_manual_intervention"
-    REPORTING = "reporting"
-    RESOLVED = "resolved"
-    FALSE_POSITIVE = "false_positive"
-    FAILED = "failed"
