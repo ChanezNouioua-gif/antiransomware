@@ -51,13 +51,33 @@ export function ConsoleData({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const es = new EventSource("/api/stream");
+    let fallbackPoll: ReturnType<typeof setInterval> | null = null;
     es.onopen = () => {
       setLive(true);
+      if (fallbackPoll) {
+        clearInterval(fallbackPoll);
+        fallbackPoll = null;
+      }
       refresh(); // rattrape ce qui a pu être manqué pendant une coupure
     };
-    es.onerror = () => setLive(false);
+    es.onerror = () => {
+      setLive(false);
+      if (!fallbackPoll) {
+        fallbackPoll = setInterval(() => {
+          refresh();
+          api.health().then(setHealth).catch(() => setHealth(null));
+        }, 15_000);
+      }
+    };
     es.addEventListener("incident", (ev) => {
-      const s = JSON.parse((ev as MessageEvent).data) as IncidentSummary;
+      let s: IncidentSummary;
+      try {
+        s = JSON.parse((ev as MessageEvent).data) as IncidentSummary;
+      } catch {
+        setError("Le flux temps réel a renvoyé un événement invalide.");
+        refresh();
+        return;
+      }
       const isNew = !known.current.has(s.incident_id);
       known.current.add(s.incident_id);
       setIncidents((prev) => {
@@ -77,7 +97,10 @@ export function ConsoleData({ children }: { children: ReactNode }) {
         );
       }
     });
-    return () => es.close();
+    return () => {
+      es.close();
+      if (fallbackPoll) clearInterval(fallbackPoll);
+    };
   }, [refresh]);
 
   const awaiting = incidents.filter((i) => i.status === "awaiting_approval").length;

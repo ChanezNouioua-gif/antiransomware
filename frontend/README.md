@@ -21,19 +21,21 @@ npm run dev
 
 Le front appelle toujours `/api/...` ; `next.config.mjs` réécrit ces appels vers `API_BASE_URL` quand elle est définie (pas de CORS à configurer). Sans cette variable, ce sont les routes `src/app/api/*` (fausse API) qui répondent.
 
+Pour la console Render, définir `API_BASE_URL` dans les variables de build et d'exécution du service frontend sur l'origine publique du backend (sans slash final). Le Dockerfile frontend accepte cette valeur comme argument de build. Les appels existants de liste, détail, validation, santé et SSE sont alors relayés vers FastAPI. Les statistiques de la vue d'ensemble sont calculées à partir des incidents réels; la file de validation utilise leur statut; le rapport imprimable lit le rapport inclus dans le détail.
+
 ## Contrat attendu du backend
 
 | Méthode | Route | Réponse |
 |---|---|---|
 | GET | `/incidents` | `IncidentSummary[]`, triés du plus récent au plus ancien |
 | GET | `/incidents/{id}` | `IncidentDetail` (l'`IncidentState` sérialisé) ; 404 `{"detail": "..."}` si inconnu |
-| POST | `/incidents/{id}/approve` | corps `{approved, reviewer, comment?}` → `IncidentDetail` ; 404 / 409 (pas en attente de validation) / 422 (reviewer vide) avec `{"detail": "..."}` |
+| POST | `/incidents/{id}/approve` | corps `{approved, reviewer, comment?}` ; actuellement 501 car le graphe backend n'implémente pas encore la validation/reprise humaine |
 | GET | `/stream` | SSE : événement `incident` dont `data` est un `IncidentSummary`, à chaque changement ; commentaire `: ping` toutes les 15 s |
 | GET | `/health` | `{status, watcher, llm, llm_provider, dry_run}` |
 
-Les types exacts sont dans `src/lib/types.ts` : ils reprennent champ par champ les schémas Pydantic (`schemas/*.py`, `agents/state.py`). Dates en ISO 8601. Pour que le stream marche derrière un proxy, désactiver la mise en tampon (`X-Accel-Buffering: no`).
+Le backend fournit aussi `GET /overview`, `GET /validations`, `GET /reports` et `GET /reports/{id}`. Les types exacts sont dans `src/lib/types.ts` : ils reprennent champ par champ les schémas Pydantic (`schemas/*.py`, `agents/state.py`). Dates en ISO 8601. Pour que le stream marche derrière un proxy, désactiver la mise en tampon (`X-Accel-Buffering: no`).
 
-Côté FastAPI, penser à : `StreamingResponse(..., media_type="text/event-stream")`, `IncidentSummary` pour la liste, et reprendre le thread LangGraph avec `Command(resume=...)` dans `/approve`.
+Côté backend, l'API persiste uniquement les vraies alertes monitorées et les états produits par le graphe. Le backend Render ne peut surveiller que des répertoires sur son propre hôte, pas les fichiers du navigateur ou du poste utilisateur.
 
 ## Structure
 

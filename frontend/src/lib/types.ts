@@ -12,6 +12,7 @@ export type IncidentStatus =
   | "investigating"
   | "awaiting_approval"
   | "responding"
+  | "needs_manual_intervention"
   | "reporting"
   | "resolved"
   | "false_positive"

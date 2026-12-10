@@ -5,7 +5,7 @@ import { useConsole } from "@/components/ConsoleData";
 
 export default function Home() {
   const { incidents, awaiting, loaded } = useConsole();
-  const active = incidents.filter((i) => ["new", "triage", "investigating", "responding", "reporting"].includes(i.status)).length;
+  const active = incidents.filter((i) => ["new", "triage", "investigating", "responding", "needs_manual_intervention", "reporting"].includes(i.status)).length;
   return (
     <div className="home">
       <h1>Vue d'ensemble</h1>

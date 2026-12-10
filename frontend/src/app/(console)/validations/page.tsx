@@ -14,17 +14,31 @@ export default function Validations() {
   const ids = incidents.filter((i) => i.status === "awaiting_approval").map((i) => i.incident_id);
   const key = ids.join(",");
   const [details, setDetails] = useState<Record<string, IncidentDetail>>({});
+  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let alive = true;
     ids.forEach((id) => {
-      if (!details[id]) api.incident(id).then((d) => alive && setDetails((m) => ({ ...m, [id]: d }))).catch(() => {});
+      if (!details[id]) {
+        setDetailErrors((errors) => {
+          const next = { ...errors };
+          delete next[id];
+          return next;
+        });
+        api
+          .incident(id)
+          .then((d) => alive && setDetails((m) => ({ ...m, [id]: d })))
+          .catch((e: Error) =>
+            alive && setDetailErrors((m) => ({ ...m, [id]: e.message || "Impossible de charger cet incident." })),
+          );
+      }
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, retry]);
 
   return (
     <div className="queue">
@@ -34,7 +48,21 @@ export default function Validations() {
       {ids.map((id) => {
         const d = details[id];
         const s = incidents.find((i) => i.incident_id === id)!;
-        if (!d) return <p key={id} className="muted">Chargement de {s.process_name ?? basename(s.watched_path)}…</p>;
+        if (!d)
+          return (
+            <div key={id} className={detailErrors[id] ? "notice notice-error" : "muted"}>
+              {detailErrors[id] ? (
+                <>
+                  <p>{detailErrors[id]}</p>
+                  <button type="button" className="btn" onClick={() => setRetry((value) => value + 1)}>
+                    Réessayer
+                  </button>
+                </>
+              ) : (
+                <p>Chargement de {s.process_name ?? basename(s.watched_path)}…</p>
+              )}
+            </div>
+          );
         const h = headline(d);
         return (
           <section key={id} className="q-item">

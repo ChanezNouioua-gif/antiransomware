@@ -29,14 +29,22 @@ export const STATUS_LABEL: Record<IncidentStatus, string> = {
   investigating: "Investigation en cours",
   awaiting_approval: "Validation requise",
   responding: "Réponse en cours",
+  needs_manual_intervention: "Intervention manuelle requise",
   reporting: "Rapport en cours",
   resolved: "Résolu",
   false_positive: "Faux positif",
   failed: "Échec",
 };
 
-export const ACTIVE_STATUSES: IncidentStatus[] = ["new", "triage", "investigating", "responding", "reporting"];
-export const DONE_STATUSES: IncidentStatus[] = ["resolved", "false_positive", "failed"];
+export const ACTIVE_STATUSES: IncidentStatus[] = [
+  "new",
+  "triage",
+  "investigating",
+  "responding",
+  "needs_manual_intervention",
+  "reporting",
+];
+export const DONE_STATUSES: IncidentStatus[] = ["resolved", "false_positive"];
 
 export const ACTION_LABEL: Record<ActionType, string> = {
   suspend_process: "Suspendre le processus",

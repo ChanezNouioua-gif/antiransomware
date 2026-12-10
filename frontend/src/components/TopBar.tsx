@@ -23,7 +23,8 @@ export function TopBar() {
       </nav>
       <p className="conn" role="status">
         <span className={`dot${live && !error ? " dot-live" : ""}`} aria-hidden />
-        {error ? "API injoignable" : live ? "En direct" : "Reconnexion…"}
+        {error ? "API injoignable" : live ? "En direct" : "Actualisation de secours"}
+        {health && !health.watcher && <span className="conn-note"> : surveillance inactive</span>}
         {health?.mock && <span className="conn-note"> : données de démonstration</span>}
         {health?.dry_run && <span className="conn-note"> : mode simulation</span>}
       </p>
