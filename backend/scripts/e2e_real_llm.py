@@ -139,8 +139,7 @@ def run_simulator_with_pid(*args, timeout=120):
 
 def main():
     sandbox_root = Path(
-        tempfile.mkdtemp(prefix="antiransomwhere-e2e-", dir="/tmp")
-    )
+    tempfile.mkdtemp(prefix="antiransomwhere-e2e-"))
 
     sandbox = sandbox_root / "watched"
 
