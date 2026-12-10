@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
@@ -11,6 +12,9 @@ from app.api.events import IncidentEventBroker
 from app.api.routes import router
 from app.api.serialization import incident_summary
 from app.api.store import IncidentStore
+from app.api.tenant_store import TenantStore
+from app.api.tenant_manager import TenantManager
+from app.api.noyau import send_ransomware_webhook
 from app.agents.state import new_state
 from app.config import Settings, get_settings
 from app.monitor.canary import CanaryManager
@@ -27,19 +31,32 @@ IN_PROGRESS_STATUSES = {
     IncidentStatus.REPORTING.value,
 }
 
+_STARTED_AT = time.monotonic()
+
+
+def uptime_seconds() -> int:
+    return int(time.monotonic() - _STARTED_AT)
+
 
 async def _run_pipeline(
     alert_queue: asyncio.Queue[Alert],
     store: IncidentStore,
     broker: IncidentEventBroker,
     settings: Settings,
+    tenant_store: TenantStore | None = None,
 ) -> None:
     while True:
-        alert = await alert_queue.get()
+        item = await alert_queue.get()
+        if isinstance(item, tuple):
+            alert, tenant_id = item
+        else:
+            alert, tenant_id = item, None
         state = new_state(alert)
+        if tenant_id:
+            state["tenant_id"] = tenant_id
         try:
             store.save(state)
-            broker.publish(incident_summary(state, settings))
+            broker.publish(incident_summary(state, settings), tenant_id)
             try:
                 from app.agents.graph import build_graph
 
@@ -52,7 +69,10 @@ async def _run_pipeline(
                     error=f"Analysis workflow failed ({type(exc).__name__}).",
                 )
             store.save(state)
-            broker.publish(incident_summary(state, settings))
+            broker.publish(incident_summary(state, settings), tenant_id)
+            if tenant_id and tenant_store:
+                if await send_ransomware_webhook(settings, tenant_store, tenant_id, state):
+                    store.save(state)
         except Exception:
             log.exception("Could not persist or publish incident %s", alert.id)
         finally:
@@ -60,7 +80,7 @@ async def _run_pipeline(
 
 
 def _mark_interrupted_incidents(store: IncidentStore) -> None:
-    for state in store.list():
+    for state in store.list_all():
         status = getattr(state.get("status"), "value", state.get("status"))
         if status not in IN_PROGRESS_STATUSES:
             continue
@@ -84,23 +104,62 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = IncidentStore(resolved_settings.database_url)
+        credential_secret = (
+            resolved_settings.tenant_credentials_key.get_secret_value()
+            if resolved_settings.tenant_credentials_key
+            else resolved_settings.baseline_hmac_key.get_secret_value()
+        )
+        tenant_store = TenantStore(
+            resolved_settings.database_url,
+            credential_secret,
+        )
         _mark_interrupted_incidents(store)
         broker = IncidentEventBroker()
         alert_queue: asyncio.Queue[Alert] = asyncio.Queue()
         app.state.incident_store = store
+        app.state.tenant_store = tenant_store
         app.state.event_broker = broker
         app.state.settings = resolved_settings
         app.state.watcher_running = False
+        app.state.tenant_manager = None
 
         worker = asyncio.create_task(
-            _run_pipeline(alert_queue, store, broker, resolved_settings),
+            _run_pipeline(
+                alert_queue,
+                store,
+                broker,
+                resolved_settings,
+                tenant_store,
+            ),
             name="incident-workflow",
         )
         watcher: FileWatcher | None = None
         watcher_started = False
         roots = [path.resolve() for path in resolved_settings.watched_paths if path.is_dir()]
-        if roots:
-            loop = asyncio.get_running_loop()
+
+        loop = asyncio.get_running_loop()
+
+        def stop_global_monitor() -> None:
+            nonlocal watcher, watcher_started
+            if watcher_started and watcher is not None:
+                watcher.stop()
+                watcher = None
+                watcher_started = False
+                app.state.watcher_running = False
+
+        tenant_manager = TenantManager(
+            resolved_settings,
+            tenant_store,
+            alert_queue,
+            loop,
+            stop_global_monitor,
+        )
+        app.state.tenant_manager = tenant_manager
+        active_tenants = tenant_store.list_active()
+        for tenant in active_tenants:
+            tenant_manager.start(tenant["tenant_id"], tenant["config"])
+
+        if roots and not active_tenants:
             monitor_settings = resolved_settings.model_copy(update={"watched_paths": roots})
             canary = None
             canary_dir = resolved_settings.canary_dir.resolve()
@@ -131,10 +190,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if watcher_started and watcher is not None:
                 watcher.stop()
+            tenant_manager.stop_all()
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
             store.close()
+            tenant_store.close()
 
     app = FastAPI(
         title="Anti-Ransomware API",

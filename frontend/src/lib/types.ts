@@ -177,10 +177,13 @@ export interface ApprovalRequest {
 
 /** GET /health */
 export interface Health {
-  status: "ok" | "degraded";
-  watcher: boolean;
-  llm: "ok" | "unavailable";
-  llm_provider: string;
-  dry_run: boolean;
-  mock?: boolean; // vrai uniquement pour la fausse API
+  status: "ok" | "error";
+  data: {
+    uptime_seconds: number;
+    agent: "anti-ransomware";
+  } | null;
+  error: string | null;
+  watcher?: boolean;
+  mock?: boolean;
+  dry_run?: boolean;
 }

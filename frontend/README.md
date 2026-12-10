@@ -21,6 +21,28 @@ npm run dev
 
 Le front appelle toujours `/api/...` ; `next.config.mjs` réécrit ces appels vers `API_BASE_URL` quand elle est définie (pas de CORS à configurer). Sans cette variable, ce sont les routes `src/app/api/*` (fausse API) qui répondent.
 
+Tests locaux :
+
+```bash
+npm ci
+npm run typecheck
+npm run build
+```
+
+Docker :
+
+```bash
+docker build \
+  --build-arg API_BASE_URL=http://host.docker.internal:8000 \
+  -t antiransomware-frontend .
+docker run --rm -p 3000:3000 \
+  -e PORT=3000 \
+  -e API_BASE_URL=http://host.docker.internal:8000 \
+  antiransomware-frontend
+```
+
+PowerShell utilise les mêmes commandes Docker avec les lignes en accent grave ou une seule ligne. Sur Linux/Docker Desktop, `host.docker.internal` peut être remplacé par l'adresse réseau du backend si nécessaire.
+
 Pour la console Render, définir `API_BASE_URL` dans les variables de build et d'exécution du service frontend sur l'origine publique du backend (sans slash final). Le Dockerfile frontend accepte cette valeur comme argument de build. Les appels existants de liste, détail, validation, santé et SSE sont alors relayés vers FastAPI. Les statistiques de la vue d'ensemble sont calculées à partir des incidents réels; la file de validation utilise leur statut; le rapport imprimable lit le rapport inclus dans le détail.
 
 ## Contrat attendu du backend

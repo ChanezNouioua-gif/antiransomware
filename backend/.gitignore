@@ -1,9 +1,12 @@
 .history/
 .env
 .env.*
-!.env.example.history/
-.env
+!.env.example
 
 __pycache__/
+.pytest_cache/
 *.pyc
 reporter_output.txt
+*.db
+*.sqlite
+*.sqlite3

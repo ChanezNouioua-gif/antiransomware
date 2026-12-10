@@ -1,5 +1,7 @@
 """SQLite persistence for completed and in-flight incident workflow states."""
 
+from __future__ import annotations
+
 import json
 import sqlite3
 import threading
@@ -59,9 +61,20 @@ class IncidentStore:
                     incident_id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL,
                     status TEXT NOT NULL,
+                    tenant_id TEXT,
                     state_json TEXT NOT NULL
                 )
                 """
+            )
+            columns = {
+                row["name"]
+                for row in self._db.execute("PRAGMA table_info(incidents)").fetchall()
+            }
+            if "tenant_id" not in columns:
+                self._db.execute("ALTER TABLE incidents ADD COLUMN tenant_id TEXT")
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS incidents_tenant_status_idx "
+                "ON incidents(tenant_id, status)"
             )
             self._db.commit()
 
@@ -78,42 +91,81 @@ class IncidentStore:
         )
         status = getattr(state.get("status"), "value", state.get("status", "new"))
         serialized = json.dumps(state, default=_json_default, separators=(",", ":"))
+        tenant_id = state.get("tenant_id")
         with self._lock:
             self._db.execute(
                 """
-                INSERT INTO incidents (incident_id, created_at, status, state_json)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO incidents (incident_id, created_at, status, tenant_id, state_json)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(incident_id) DO UPDATE SET
                     status = excluded.status,
+                    tenant_id = excluded.tenant_id,
                     state_json = excluded.state_json
                 """,
-                (incident_id, created_at, status, serialized),
+                (incident_id, created_at, status, tenant_id, serialized),
             )
             self._db.commit()
 
-    def get(self, incident_id: str) -> dict[str, Any] | None:
+    def get(self, incident_id: str, tenant_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
-            row = self._db.execute(
-                "SELECT state_json FROM incidents WHERE incident_id = ?",
-                (incident_id,),
-            ).fetchone()
+            if tenant_id is None:
+                row = self._db.execute(
+                    "SELECT state_json FROM incidents "
+                    "WHERE incident_id = ? AND tenant_id IS NULL",
+                    (incident_id,),
+                ).fetchone()
+            else:
+                row = self._db.execute(
+                    "SELECT state_json FROM incidents "
+                    "WHERE incident_id = ? AND tenant_id = ?",
+                    (incident_id, tenant_id),
+                ).fetchone()
         return json.loads(row["state_json"]) if row else None
 
-    def list(self, status: str | None = None) -> list[dict[str, Any]]:
+    def list(self, status: str | None = None, tenant_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             if status is None:
-                rows = self._db.execute(
-                    "SELECT state_json FROM incidents ORDER BY created_at DESC, incident_id"
-                ).fetchall()
+                if tenant_id is None:
+                    rows = self._db.execute(
+                        "SELECT state_json FROM incidents WHERE tenant_id IS NULL "
+                        "ORDER BY created_at DESC, incident_id"
+                    ).fetchall()
+                else:
+                    rows = self._db.execute(
+                        "SELECT state_json FROM incidents WHERE tenant_id = ? "
+                        "ORDER BY created_at DESC, incident_id",
+                        (tenant_id,),
+                    ).fetchall()
             else:
-                rows = self._db.execute(
-                    """
-                    SELECT state_json FROM incidents
-                    WHERE status = ?
-                    ORDER BY created_at DESC, incident_id
-                    """,
-                    (status,),
-                ).fetchall()
+                if tenant_id is None:
+                    rows = self._db.execute(
+                        "SELECT state_json FROM incidents WHERE status = ? AND tenant_id IS NULL "
+                        "ORDER BY created_at DESC, incident_id",
+                        (status,),
+                    ).fetchall()
+                else:
+                    rows = self._db.execute(
+                        "SELECT state_json FROM incidents WHERE status = ? AND tenant_id = ? "
+                        "ORDER BY created_at DESC, incident_id",
+                        (status, tenant_id),
+                    ).fetchall()
+        return [json.loads(row["state_json"]) for row in rows]
+
+    def purge_tenant(self, tenant_id: str) -> int:
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM incidents WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            self._db.commit()
+            return cursor.rowcount
+
+    def list_all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT state_json FROM incidents "
+                "ORDER BY created_at DESC, incident_id"
+            ).fetchall()
         return [json.loads(row["state_json"]) for row in rows]
 
     def close(self) -> None:

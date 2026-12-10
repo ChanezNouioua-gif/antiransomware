@@ -25,6 +25,8 @@ class IncidentState(TypedDict, total=False):
     # --- Entrée (fournie au lancement du graphe) ---
     incident_id: str
     alert: Alert
+    tenant_id: str
+    noyau_webhook_sent: bool
 
     # --- Progression ---
     status: IncidentStatus

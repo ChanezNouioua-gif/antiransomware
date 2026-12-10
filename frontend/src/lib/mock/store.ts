@@ -439,7 +439,14 @@ export function getDetail(id: string): IncidentDetail | undefined {
 }
 
 export function health(): Health {
-  return { status: "ok", watcher: true, llm: "ok", llm_provider: "google", dry_run: DRY_RUN, mock: true };
+  return {
+    status: "ok",
+    data: { uptime_seconds: 0, agent: "anti-ransomware" },
+    error: null,
+    watcher: true,
+    mock: true,
+    dry_run: DRY_RUN,
+  };
 }
 
 export function subscribe(fn: Listener): () => void {

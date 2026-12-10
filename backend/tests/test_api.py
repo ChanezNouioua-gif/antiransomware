@@ -23,13 +23,11 @@ def _settings(watched_path=None, database_url="sqlite+aiosqlite:///:memory:"):
 def test_empty_api_returns_real_empty_data_and_degraded_health():
     app = create_app(_settings())
     with TestClient(app) as client:
-        assert client.get("/health").json() == {
-            "status": "degraded",
-            "watcher": False,
-            "llm": "unavailable",
-            "llm_provider": "google",
-            "dry_run": True,
-        }
+        health = client.get("/health").json()
+        assert health["status"] == "ok"
+        assert health["error"] is None
+        assert health["data"]["agent"] == "anti-ransomware"
+        assert health["data"]["uptime_seconds"] >= 0
         assert client.get("/incidents").json() == []
         assert client.get("/validations").json() == []
         assert client.get("/reports").json() == []

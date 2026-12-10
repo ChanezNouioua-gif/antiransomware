@@ -1,0 +1,29 @@
+{
+  "slug": "anti-ransomware",
+  "name": "Anti-Ransomware",
+  "version": "1.0.0",
+  "description": "Detection and investigation agent for ransomware activity on tenant-mounted host directories.",
+  "filiere": "cybersecurite",
+  "category": "endpoint_security",
+  "developer": {
+    "name": "Project team - complete before submission",
+    "email": "team-email@example.invalid"
+  },
+  "team_name": "To be completed by the project team",
+  "pricing_model": "flat_monthly",
+  "price": 0,
+  "resource_requirements": {
+    "cpu": "0.5",
+    "memory_mb": 512
+  },
+  "endpoints": {
+    "base_url": "",
+    "health": "/health",
+    "activate": "/tenant/activate",
+    "deactivate": "/tenant/deactivate",
+    "status": "/tenant/{tenant_id}/status",
+    "config_schema": "/config-schema"
+  },
+  "produces": [],
+  "consumes": []
+}

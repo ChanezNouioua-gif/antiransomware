@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./data/antiransom.db"
     checkpoint_db_path: Path = Path("./data/checkpoints.db")
 
+    # --- Noyau integration ---
+    noyau_url: str = "http://127.0.0.1:8000"
+    tenant_credentials_key: SecretStr | None = None
+    tenant_webhook_timeout_seconds: float = Field(default=5.0, gt=0)
+
     @field_validator("cors_origins", "ignored_patterns", mode="before")
     @classmethod
     def _split_csv(cls, v):

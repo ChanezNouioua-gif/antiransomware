@@ -24,7 +24,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 # Copy backend source code
 COPY . .
 
-# FastAPI port
+# Render supplies PORT at runtime.
 ENV PORT=10000
 
 EXPOSE 10000

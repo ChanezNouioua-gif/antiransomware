@@ -4,12 +4,10 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { ACTION_LABEL } from "@/lib/format";
 import type { IncidentDetail } from "@/lib/types";
-import { useConsole } from "./ConsoleData";
 
 type Pending = "approve" | "refuse" | null;
 
 export function ApprovalPanel({ detail, onDone }: { detail: IncidentDetail; onDone: (d: IncidentDetail) => void }) {
-  const { health } = useConsole();
   const [reviewer, setReviewer] = useState("");
   const [comment, setComment] = useState("");
   const [pending, setPending] = useState<Pending>(null);
@@ -68,9 +66,6 @@ export function ApprovalPanel({ detail, onDone }: { detail: IncidentDetail; onDo
           </li>
         ))}
       </ol>
-      {health?.dry_run && (
-        <p className="notice notice-info">Le mode simulation est actif : la décision sera journalisée, mais aucune action ne sera exécutée sur la machine.</p>
-      )}
       <div className="field">
         <label htmlFor={`rv-${detail.incident_id}`}>Votre nom</label>
         <input

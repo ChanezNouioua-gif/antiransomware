@@ -20,11 +20,11 @@ ENV API_BASE_URL=$API_BASE_URL
 ENV NODE_ENV=production
 RUN npm run build
 
-# Next.js production port
+# Render supplies PORT at runtime.
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
 EXPOSE 3000
 
-# Start production server
-CMD ["npm", "start"]
+# Start production server on Render's dynamic port.
+CMD ["sh", "-c", "npm start -- -p ${PORT:-3000}"]
