@@ -23,6 +23,7 @@ class AuditEntry(BaseModel):
 
 class IncidentSummary(BaseModel):
     incident_id: str
+    tenant_id: str | None = None
     created_at: datetime
     status: IncidentStatus
     severity: Severity | None = None

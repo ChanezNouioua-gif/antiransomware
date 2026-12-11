@@ -11,18 +11,21 @@ log = logging.getLogger(__name__)
 class IncidentEventBroker:
     def __init__(self, queue_size: int = 100):
         self._queue_size = queue_size
-        self._subscribers: set[asyncio.Queue[IncidentSummary]] = set()
+        self._subscribers: dict[str, set[asyncio.Queue[IncidentSummary]]] = {}
 
-    def subscribe(self) -> asyncio.Queue[IncidentSummary]:
+    def subscribe(self, tenant_id: str = "demo") -> asyncio.Queue[IncidentSummary]:
         queue: asyncio.Queue[IncidentSummary] = asyncio.Queue(self._queue_size)
-        self._subscribers.add(queue)
+        self._subscribers.setdefault(tenant_id, set()).add(queue)
         return queue
 
-    def unsubscribe(self, queue: asyncio.Queue[IncidentSummary]) -> None:
-        self._subscribers.discard(queue)
+    def unsubscribe(self, queue: asyncio.Queue[IncidentSummary], tenant_id: str = "demo") -> None:
+        queues = self._subscribers.get(tenant_id)
+        if queues:
+            queues.discard(queue)
 
     def publish(self, summary: IncidentSummary) -> None:
-        for queue in tuple(self._subscribers):
+        tenant_id = summary.tenant_id or "demo"
+        for queue in tuple(self._subscribers.get(tenant_id, set())):
             if queue.full():
                 try:
                     queue.get_nowait()

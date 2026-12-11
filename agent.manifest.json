@@ -1,0 +1,26 @@
+{
+  "slug": "anti-ransomware",
+  "name": "Anti-Ransomware Agent",
+  "version": "1.0.0",
+  "description": "Detects ransomware activity and produces analyst incident reports.",
+  "filiere": "cybersecurite",
+  "category": "detection",
+  "developer": {
+    "name": "MANUAL_ACTION_REQUIRED",
+    "email": "MANUAL_ACTION_REQUIRED"
+  },
+  "team_name": "MANUAL_ACTION_REQUIRED",
+  "pricing_model": "flat_monthly",
+  "price": 0,
+  "endpoints": {
+    "base_url": "http://anti-ransomware:8080",
+    "health": "/health",
+    "activate": "/tenant/activate",
+    "deactivate": "/tenant/deactivate",
+    "status": "/tenant/{tenant_id}/status",
+    "config_schema": "/config-schema",
+    "exchange_notify": "/exchange/notify"
+  },
+  "produces": [],
+  "consumes": []
+}

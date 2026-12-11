@@ -14,6 +14,7 @@ from tests.fixtures.incident_fixtures import full_incident_state, make_alert, pe
 def _settings(watched_path=None, database_url="sqlite+aiosqlite:///:memory:"):
     return Settings(
         _env_file=None,
+        app_env="test",
         watched_paths=[watched_path] if watched_path is not None else [],
         database_url=database_url,
         cors_origins=["https://antiransomware.onrender.com"],
@@ -23,17 +24,22 @@ def _settings(watched_path=None, database_url="sqlite+aiosqlite:///:memory:"):
 def test_empty_api_returns_real_empty_data_and_degraded_health():
     app = create_app(_settings())
     with TestClient(app) as client:
-        assert client.get("/health").json() == {
+        health = client.get("/health").json()["data"]
+        assert health == {
             "status": "degraded",
+            "uptime_seconds": health["uptime_seconds"],
             "watcher": False,
             "llm": "unavailable",
             "llm_provider": "google",
             "dry_run": True,
+            "database": "ok",
+            "webhook_configured": False,
+            "version": "1.0.0",
         }
-        assert client.get("/incidents").json() == []
-        assert client.get("/validations").json() == []
-        assert client.get("/reports").json() == []
-        assert client.get("/overview").json() == {
+        assert client.get("/incidents").json()["data"] == []
+        assert client.get("/validations").json()["data"] == []
+        assert client.get("/reports").json()["data"] == []
+        assert client.get("/overview").json()["data"] == {
             "total_incidents": 0,
             "active_incidents": 0,
             "closed_incidents": 0,
@@ -76,27 +82,27 @@ def test_incident_views_filtering_and_path_minimization(tmp_path):
         app.state.incident_store.save(state)
         listing = client.get("/incidents")
         assert listing.status_code == 200
-        assert listing.json()[0]["incident_id"] == alert.id
-        assert listing.json()[0]["status"] == "responding"
-        assert client.get("/incidents?status=responding").json()[0]["incident_id"] == alert.id
-        assert client.get("/incidents?status=resolved").json() == []
+        assert listing.json()["data"][0]["incident_id"] == alert.id
+        assert listing.json()["data"][0]["status"] == "responding"
+        assert client.get("/incidents?status=responding").json()["data"][0]["incident_id"] == alert.id
+        assert client.get("/incidents?status=resolved").json()["data"] == []
 
         detail = client.get(f"/incidents/{alert.id}")
         assert detail.status_code == 200
-        data = detail.json()
+        data = detail.json()["data"]
         assert data["alert"]["watched_path"] == "[watched]"
         assert data["alert"]["process"]["exe"] == "encryptor.exe"
         assert data["alert"]["process"]["cmdline"] == []
         assert "[watched]" in data["report"]["summary"]
         assert str(watched_path) not in detail.text
 
-        overview = client.get("/overview").json()
+        overview = client.get("/overview").json()["data"]
         assert overview["total_incidents"] == 1
         assert overview["active_incidents"] == 1
         assert overview["by_severity"]["critical"] == 1
-        assert client.get("/reports").json()[0]["incident_id"] == alert.id
-        assert client.get(f"/reports/{alert.id}").json()["affected_files_count"] == 120
-        assert client.get("/validations").json() == []
+        assert client.get("/reports").json()["data"][0]["incident_id"] == alert.id
+        assert client.get(f"/reports/{alert.id}").json()["data"]["affected_files_count"] == 120
+        assert client.get("/validations").json()["data"] == []
 
 
 def test_validation_and_report_gaps_are_reported_without_mutating_incidents():
@@ -107,15 +113,15 @@ def test_validation_and_report_gaps_are_reported_without_mutating_incidents():
         app.state.incident_store.save(state)
         pending = client.get("/validations")
         assert pending.status_code == 200
-        assert pending.json()[0]["status"] == "awaiting_approval"
+        assert pending.json()["data"][0]["status"] == "awaiting_approval"
 
         decision = client.post(
             f"/incidents/{state['incident_id']}/approve",
             json={"approved": True, "reviewer": "analyst"},
         )
         assert decision.status_code == 501
-        assert "not implemented" in decision.json()["detail"]
-        assert client.get(f"/incidents/{state['incident_id']}").json()["approval"] is None
+        assert "not implemented" in decision.json()["error"]
+        assert client.get(f"/incidents/{state['incident_id']}").json()["data"]["approval"] is None
 
         missing_report = client.get(f"/reports/{state['incident_id']}")
         assert missing_report.status_code == 404
@@ -196,7 +202,7 @@ def test_restart_marks_uncheckpointed_workflows_failed(tmp_path):
 
     restarted = create_app(_settings(database_url=database_url))
     with TestClient(restarted) as client:
-        detail = client.get(f"/incidents/{state['incident_id']}").json()
+        detail = client.get(f"/incidents/{state['incident_id']}").json()["data"]
         assert detail["status"] == "failed"
         assert "resume is unavailable" in detail["error"]
         assert detail["audit_log"][-1]["event"] == "workflow_interrupted"

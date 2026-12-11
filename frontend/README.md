@@ -15,13 +15,13 @@ Les données de démonstration viennent de `src/lib/mock/store.ts` (6 incidents 
 
 ```bash
 cp .env.example .env.local
-# dans .env.local : API_BASE_URL=http://127.0.0.1:8000
+# API_BASE_URL=http://127.0.0.1:8080
+# DASHBOARD_TENANT_ID=demo
+# DASHBOARD_API_KEY=<key obtained at tenant activation>
 npm run dev
 ```
 
-Le front appelle toujours `/api/...` ; `next.config.mjs` réécrit ces appels vers `API_BASE_URL` quand elle est définie (pas de CORS à configurer). Sans cette variable, ce sont les routes `src/app/api/*` (fausse API) qui répondent.
-
-Pour la console Render, définir `API_BASE_URL` dans les variables de build et d'exécution du service frontend sur l'origine publique du backend (sans slash final). Le Dockerfile frontend accepte cette valeur comme argument de build. Les appels existants de liste, détail, validation, santé et SSE sont alors relayés vers FastAPI. Les statistiques de la vue d'ensemble sont calculées à partir des incidents réels; la file de validation utilise leur statut; le rapport imprimable lit le rapport inclus dans le détail.
+Le front appelle toujours `/api/...`. Les routes Next du serveur ajoutent `X-Tenant-Id` et `Authorization` depuis les variables server-only `DASHBOARD_TENANT_ID` et `DASHBOARD_API_KEY`; aucune clé n'est envoyée au bundle navigateur. Sans `API_BASE_URL`, les routes locales de démonstration restent disponibles.
 
 ## Contrat attendu du backend
 

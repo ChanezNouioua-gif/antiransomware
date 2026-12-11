@@ -21,9 +21,13 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
+    port: int = 8080
 
     # --- Security ---
     dry_run: bool = True
+    core_base_url: str | None = None
+    agent_secret_key: SecretStr | None = None
+    default_tenant_id: str = "demo"
 
     # --- Monitor ---
     watched_paths: Annotated[list[Path], NoDecode] = [Path("./sandbox/watched")]
@@ -102,6 +106,7 @@ class Settings(BaseSettings):
         "google_api_key",
         "anthropic_api_key",
         "groq_api_key",
+        "agent_secret_key",
         "clamav_socket",
         "clamav_host",
         mode="before",

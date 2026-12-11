@@ -21,17 +21,25 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
       signal: controller.signal,
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
+    const body = await res.json().catch(() => null) as
+      | { status: "ok" | "error"; data: T | null; error: string | null }
+      | T
+      | null;
     if (!res.ok) {
       let detail = res.statusText;
-      try {
-        const body = await res.json();
-        if (typeof body?.detail === "string") detail = body.detail;
-      } catch {
-        /* corps vide ou non JSON */
+      if (body && typeof body === "object" && "error" in body && typeof body.error === "string") {
+        detail = body.error;
+      } else if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string") {
+        detail = body.detail;
       }
       throw new ApiError(res.status, detail);
     }
-    return (await res.json()) as T;
+    if (body && typeof body === "object" && "status" in body && "data" in body) {
+      const envelope = body as { status: "ok" | "error"; data: T | null; error: string | null };
+      if (envelope.status === "error") throw new ApiError(res.status, envelope.error || "Request failed.");
+      return envelope.data as T;
+    }
+    return body as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     if (controller.signal.aborted) {

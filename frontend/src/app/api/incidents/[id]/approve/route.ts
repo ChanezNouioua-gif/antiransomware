@@ -1,10 +1,17 @@
 import { approve } from "@/lib/mock/store";
 import type { ApprovalRequest } from "@/lib/types";
+import { backendConfigured, proxyBackend } from "@/lib/serverApi";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if (backendConfigured()) {
+    return proxyBackend(`/incidents/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: await req.text(),
+    });
+  }
   let body: ApprovalRequest;
   try {
     body = (await req.json()) as ApprovalRequest;

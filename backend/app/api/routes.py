@@ -2,14 +2,17 @@
 
 import asyncio
 import re
+import base64
+import hashlib
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from cryptography.fernet import Fernet
 
-from app.api.deps import get_event_broker, get_incident_store
+from app.api.deps import get_event_broker, get_incident_store, get_tenant_id
 from app.api.events import IncidentEventBroker
 from app.api.serialization import incident_detail, incident_summary, overview_stats
 from app.api.store import IncidentStore
@@ -24,6 +27,26 @@ from app.schemas import (
 router = APIRouter()
 IncidentStoreDependency = Annotated[IncidentStore, Depends(get_incident_store)]
 EventBrokerDependency = Annotated[IncidentEventBroker, Depends(get_event_broker)]
+TenantDependency = Annotated[str, Depends(get_tenant_id)]
+
+
+class ActivationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alert_min_severity: str = Field(default="medium", pattern=r"^(info|low|medium|high|critical)$")
+    notifications: bool = True
+    dry_run: bool = True
+
+    @field_validator("dry_run")
+    @classmethod
+    def dry_run_must_be_true(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("dry_run must remain true.")
+        return value
+
+
+class ActivateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config: ActivationConfig
 
 
 class ApprovalRequest(BaseModel):
@@ -48,7 +71,7 @@ def _validate_id(incident_id: str) -> None:
 
 
 @router.get("/health")
-def health(request: Request) -> dict[str, str | bool]:
+def health(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
     providers = {
         "google": settings.google_api_key,
@@ -65,23 +88,86 @@ def health(request: Request) -> dict[str, str | bool]:
         for provider, model in configured_agents
     )
     watcher_running = bool(request.app.state.watcher_running)
+    uptime = max(0.0, __import__("time").monotonic() - request.app.state.started_at)
     return {
         "status": "ok" if watcher_running and llm_ready else "degraded",
+        "uptime_seconds": int(uptime),
         "watcher": watcher_running,
         "llm": "ok" if llm_ready else "unavailable",
         "llm_provider": settings.triage_llm_provider,
         "dry_run": settings.dry_run,
+        "database": "ok",
+        "webhook_configured": bool(settings.core_base_url),
+        "version": "1.0.0",
     }
+
+
+@router.get("/config-schema")
+def config_schema() -> dict:
+    return ActivationConfig.model_json_schema()
+
+
+def _encrypt_api_key(settings, api_key: str) -> str | None:
+    if settings.agent_secret_key is None:
+        return None
+    secret = settings.agent_secret_key.get_secret_value().encode("utf-8")
+    key = base64.urlsafe_b64encode(hashlib.sha256(secret).digest())
+    return Fernet(key).encrypt(api_key.encode("utf-8")).decode("ascii")
+
+
+@router.post("/tenant/activate")
+def activate_tenant(
+    body: ActivateRequest,
+    request: Request,
+    store: IncidentStoreDependency,
+    authorization: str | None = Header(default=None),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+) -> dict:
+    if not x_tenant_id:
+        raise HTTPException(status_code=401, detail="Tenant identification is required.")
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Bearer authentication is required.")
+    api_key = authorization[7:].strip()
+    if not api_key:
+        raise HTTPException(status_code=401, detail="Bearer authentication is required.")
+    tenant_id = x_tenant_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
+        raise HTTPException(status_code=422, detail="Invalid tenant identifier.")
+    encrypted = _encrypt_api_key(request.app.state.settings, api_key)
+    store.activate_tenant(tenant_id, api_key, encrypted, body.config.model_dump())
+    return {"activated": True}
+
+
+@router.post("/tenant/deactivate")
+def deactivate_tenant(
+    request: Request,
+    store: IncidentStoreDependency,
+    tenant_id: TenantDependency,
+) -> dict:
+    store.deactivate_tenant(tenant_id)
+    return {"deactivated": True, "data_purged": True}
+
+
+@router.get("/tenant/{tenant_id}/status")
+def tenant_status(
+    tenant_id: str,
+    store: IncidentStoreDependency,
+    authenticated_tenant: TenantDependency,
+) -> dict:
+    if tenant_id != authenticated_tenant:
+        return {"state": "not_activated"}
+    return {"state": store.tenant_status(authenticated_tenant)}
 
 
 @router.get("/incidents", response_model=list[IncidentSummary])
 def list_incidents(
     store: IncidentStoreDependency,
     request: Request,
+    tenant_id: TenantDependency,
     status: IncidentStatus | None = Query(default=None),
 ) -> list[IncidentSummary]:
     settings = request.app.state.settings
-    states = store.list(status.value if status else None)
+    states = store.list(status.value if status else None, tenant_id)
     return [incident_summary(state, settings) for state in states]
 
 
@@ -90,9 +176,10 @@ def get_incident(
     incident_id: str,
     request: Request,
     store: IncidentStoreDependency,
+    tenant_id: TenantDependency,
 ) -> IncidentDetail:
     _validate_id(incident_id)
-    state = store.get(incident_id)
+    state = store.get(incident_id, tenant_id)
     if state is None:
         raise HTTPException(status_code=404, detail="Incident not found.")
     return incident_detail(state, request.app.state.settings)
@@ -102,17 +189,19 @@ def get_incident(
 def get_overview(
     store: IncidentStoreDependency,
     request: Request,
+    tenant_id: TenantDependency,
 ) -> OverviewStats:
-    return overview_stats(store.list(), request.app.state.settings)
+    return overview_stats(store.list(tenant_id=tenant_id), request.app.state.settings)
 
 
 @router.get("/validations", response_model=list[IncidentSummary])
 def list_validations(
     store: IncidentStoreDependency,
     request: Request,
+    tenant_id: TenantDependency,
 ) -> list[IncidentSummary]:
     settings = request.app.state.settings
-    states = store.list(IncidentStatus.AWAITING_APPROVAL.value)
+    states = store.list(IncidentStatus.AWAITING_APPROVAL.value, tenant_id)
     return [incident_summary(state, settings) for state in states]
 
 
@@ -120,9 +209,10 @@ def list_validations(
 def list_reports(
     store: IncidentStoreDependency,
     request: Request,
+    tenant_id: TenantDependency,
 ) -> list[IncidentReport]:
     reports = []
-    for state in store.list():
+    for state in store.list(tenant_id=tenant_id):
         detail = incident_detail(state, request.app.state.settings)
         if detail.report is not None:
             reports.append(detail.report)
@@ -134,9 +224,10 @@ def get_report(
     incident_id: str,
     request: Request,
     store: IncidentStoreDependency,
+    tenant_id: TenantDependency,
 ) -> IncidentReport:
     _validate_id(incident_id)
-    state = store.get(incident_id)
+    state = store.get(incident_id, tenant_id)
     if state is None:
         raise HTTPException(status_code=404, detail="Incident not found.")
     detail = incident_detail(state, request.app.state.settings)
@@ -150,9 +241,10 @@ def approve_incident(
     incident_id: str,
     _body: ApprovalRequest,
     store: IncidentStoreDependency,
+    tenant_id: TenantDependency,
 ) -> IncidentDetail:
     _validate_id(incident_id)
-    state = store.get(incident_id)
+    state = store.get(incident_id, tenant_id)
     if state is None:
         raise HTTPException(status_code=404, detail="Incident not found.")
     if state.get("status") != IncidentStatus.AWAITING_APPROVAL.value:
@@ -170,8 +262,9 @@ def approve_incident(
 async def incident_stream(
     request: Request,
     broker: EventBrokerDependency,
+    tenant_id: TenantDependency,
 ) -> StreamingResponse:
-    queue = broker.subscribe()
+    queue = broker.subscribe(tenant_id)
 
     async def events() -> AsyncIterator[str]:
         try:
@@ -184,7 +277,7 @@ async def incident_stream(
                     continue
                 yield f"event: incident\ndata: {summary.model_dump_json()}\n\n"
         finally:
-            broker.unsubscribe(queue)
+            broker.unsubscribe(queue, tenant_id)
 
     return StreamingResponse(
         events(),

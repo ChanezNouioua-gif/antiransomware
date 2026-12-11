@@ -40,19 +40,37 @@ The frontend's existing API contract is preserved: it calls `/health`, `/inciden
 - If an LLM provider/model is unconfigured, monitoring and API reads remain available; affected workflow execution is stored with a failed status and a safe error summary.
 - SQLite is the implemented incident persistence mechanism. The default local database path is `./data/antiransom.db`; it must be placed on persistent storage in production.
 
-## Render deployment
+## Noyau integration
 
-Create a separate Render Web Service using the Dockerfile and set the service root directory to `backend`. The container starts `uvicorn app.main:app`, binds to `0.0.0.0`, and uses Render's `PORT`.
+The repository root exposes `agent.manifest.json`, `main.py`, a Dockerfile, and Python requirements. Submit the agent with `POST /agents/submit`; the teacher certifies it through `/admin`, then the noyau activates tenants through `POST /tenant/activate`.
 
-Set these environment variables in Render (never commit their values):
+Responses use `{ "status": "ok|error", "data": {...}|null, "error": "message"|null }`. SSE at `/stream` is the only non-envelope response. Tenant routes require `Authorization: Bearer <tenant_api_key>` and `X-Tenant-Id`. The `/health` and `/config-schema` routes are public.
 
-- `APP_ENV=prod`
-- `CORS_ORIGINS=https://antiransomware.onrender.com`
-- `DATABASE_URL=sqlite+aiosqlite:////var/data/antiransom.db` (attach a persistent disk mounted at `/var/data`)
-- `DRY_RUN=true`
-- `WATCHED_PATHS` to an existing directory mounted or available on the backend host, only if host-side monitoring is intended
-- Provider/model settings as applicable: `TRIAGE_LLM_PROVIDER`, `TRIAGE_LLM_MODEL`, `GOOGLE_API_KEY`, `INVESTIGATOR_LLM_PROVIDER`, `INVESTIGATOR_LLM_MODEL`, `ANTHROPIC_API_KEY`, `REPORTER_LLM_PROVIDER`, `REPORTER_LLM_MODEL`, `GROQ_API_KEY`
+## Environment and Docker
 
-The Render frontend service must set `API_BASE_URL` to the backend's public origin, without a trailing slash. The Next.js rewrite proxies `/api/*` to that service. Configure `CORS_ORIGINS` to the exact frontend origin; do not use `*` in production.
+Copy `backend/.env.example` to `backend/.env` for local development. Important names: `APP_ENV`, `PORT`, `CORS_ORIGINS`, `DATABASE_URL`, `DRY_RUN`, `WATCHED_PATHS`, `CANARY_DIR`, `DEFAULT_TENANT_ID`, `CORE_BASE_URL`, `AGENT_SECRET_KEY`, and the existing LLM/ClamAV settings.
 
-Do not treat a Render deployment as a host-based endpoint agent: it cannot observe or protect users' local files, and ephemeral container storage is not a suitable source of durable incidents.
+Bash/Linux:
+
+```bash
+cd backend
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8080
+python scripts/verify_contract.py --base-url http://127.0.0.1:8080
+```
+
+PowerShell/Windows:
+
+```powershell
+Set-Location backend
+py -3.12 -m pip install -r requirements.txt
+py -3.12 -m uvicorn app.main:app --host 0.0.0.0 --port 8080
+py -3.12 scripts\verify_contract.py --base-url http://127.0.0.1:8080
+```
+
+Docker:
+
+```bash
+docker compose up --build
+docker compose down
+```

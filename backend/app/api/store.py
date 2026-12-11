@@ -3,7 +3,9 @@
 import json
 import sqlite3
 import threading
-from datetime import datetime
+import hashlib
+import hmac
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -59,13 +61,49 @@ class IncidentStore:
                     incident_id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL,
                     status TEXT NOT NULL,
-                    state_json TEXT NOT NULL
+                    state_json TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'demo'
+                )
+                """
+            )
+            columns = {
+                row["name"] for row in self._db.execute("PRAGMA table_info(incidents)").fetchall()
+            }
+            if "tenant_id" not in columns:
+                self._db.execute(
+                    "ALTER TABLE incidents ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'demo'"
+                )
+                self._db.execute(
+                    "UPDATE incidents SET tenant_id = 'demo' WHERE tenant_id IS NULL OR tenant_id = ''"
+                )
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tenants (
+                    tenant_id TEXT PRIMARY KEY,
+                    api_key_hash TEXT NOT NULL,
+                    encrypted_api_key TEXT,
+                    config_json TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    activated_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tenant_events (
+                    event_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
                 )
                 """
             )
             self._db.commit()
 
     def save(self, state: dict[str, Any]) -> None:
+        tenant_id = str(state.get("tenant_id") or "demo")
         incident_id = str(state["incident_id"])
         alert = state["alert"]
         alert_created_at = (
@@ -81,40 +119,153 @@ class IncidentStore:
         with self._lock:
             self._db.execute(
                 """
-                INSERT INTO incidents (incident_id, created_at, status, state_json)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO incidents (incident_id, created_at, status, state_json, tenant_id)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(incident_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
                     status = excluded.status,
                     state_json = excluded.state_json
                 """,
-                (incident_id, created_at, status, serialized),
+                (incident_id, created_at, status, serialized, tenant_id),
             )
             self._db.commit()
 
-    def get(self, incident_id: str) -> dict[str, Any] | None:
+    def get(self, incident_id: str, tenant_id: str = "demo") -> dict[str, Any] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT state_json FROM incidents WHERE incident_id = ?",
-                (incident_id,),
+                "SELECT state_json FROM incidents WHERE incident_id = ? AND tenant_id = ?",
+                (incident_id, tenant_id),
             ).fetchone()
         return json.loads(row["state_json"]) if row else None
 
-    def list(self, status: str | None = None) -> list[dict[str, Any]]:
+    def list(self, status: str | None = None, tenant_id: str | None = "demo") -> list[dict[str, Any]]:
         with self._lock:
-            if status is None:
+            if tenant_id is None:
+                if status is None:
+                    rows = self._db.execute(
+                        "SELECT state_json FROM incidents ORDER BY created_at DESC, incident_id"
+                    ).fetchall()
+                else:
+                    rows = self._db.execute(
+                        "SELECT state_json FROM incidents WHERE status = ? ORDER BY created_at DESC, incident_id",
+                        (status,),
+                    ).fetchall()
+            elif status is None:
                 rows = self._db.execute(
-                    "SELECT state_json FROM incidents ORDER BY created_at DESC, incident_id"
+                    "SELECT state_json FROM incidents WHERE tenant_id = ? ORDER BY created_at DESC, incident_id",
+                    (tenant_id,),
                 ).fetchall()
             else:
                 rows = self._db.execute(
                     """
                     SELECT state_json FROM incidents
-                    WHERE status = ?
+                    WHERE status = ? AND tenant_id = ?
                     ORDER BY created_at DESC, incident_id
                     """,
-                    (status,),
+                    (status, tenant_id),
                 ).fetchall()
         return [json.loads(row["state_json"]) for row in rows]
+
+    @staticmethod
+    def hash_key(api_key: str) -> str:
+        return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+    def activate_tenant(
+        self,
+        tenant_id: str,
+        api_key: str,
+        encrypted_api_key: str | None,
+        config: dict[str, Any],
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            existing = self._db.execute(
+                "SELECT activated_at FROM tenants WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+            activated_at = existing["activated_at"] if existing else now
+            self._db.execute(
+                """
+                INSERT INTO tenants (tenant_id, api_key_hash, encrypted_api_key, config_json, state, activated_at, updated_at)
+                VALUES (?, ?, ?, ?, 'running', ?, ?)
+                ON CONFLICT(tenant_id) DO UPDATE SET
+                    api_key_hash = excluded.api_key_hash,
+                    encrypted_api_key = excluded.encrypted_api_key,
+                    config_json = excluded.config_json,
+                    state = 'running',
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    tenant_id,
+                    self.hash_key(api_key),
+                    encrypted_api_key,
+                    json.dumps(config, separators=(",", ":")),
+                    activated_at,
+                    now,
+                ),
+            )
+            self._db.commit()
+
+    def authenticate_tenant(self, tenant_id: str, api_key: str) -> bool:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT api_key_hash, state FROM tenants WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+        if row is None or row["state"] != "running":
+            return False
+        supplied = self.hash_key(api_key).encode("ascii")
+        stored = str(row["api_key_hash"]).encode("ascii")
+        return hmac.compare_digest(supplied, stored)
+
+    def has_any_tenant(self) -> bool:
+        with self._lock:
+            row = self._db.execute("SELECT 1 FROM tenants LIMIT 1").fetchone()
+        return row is not None
+
+    def tenant_status(self, tenant_id: str) -> str:
+        with self._lock:
+            tenant = self._db.execute(
+                "SELECT state FROM tenants WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+        if tenant is None:
+            return "not_activated"
+        if tenant["state"] == "running":
+            return "running"
+        return "stopped"
+
+    def deactivate_tenant(self, tenant_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM incidents WHERE tenant_id = ?", (tenant_id,))
+            self._db.execute("DELETE FROM tenant_events WHERE tenant_id = ?", (tenant_id,))
+            self._db.execute("DELETE FROM tenants WHERE tenant_id = ?", (tenant_id,))
+            self._db.commit()
+
+    def get_encrypted_tenant_key(self, tenant_id: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT encrypted_api_key FROM tenants WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+        return row["encrypted_api_key"] if row else None
+
+    def record_event(self, tenant_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        event_id = hashlib.sha256(
+            f"{tenant_id}:{event_type}:{json.dumps(payload, sort_keys=True)}:{datetime.now(timezone.utc).isoformat()}".encode()
+        ).hexdigest()
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO tenant_events (event_id, tenant_id, event_type, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    tenant_id,
+                    event_type,
+                    json.dumps(payload, separators=(",", ":")),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            self._db.commit()
 
     def close(self) -> None:
         with self._lock:

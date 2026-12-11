@@ -1,9 +1,21 @@
 import { subscribe, startTicker } from "@/lib/mock/store";
+import { backendConfigured, proxyBackend } from "@/lib/serverApi";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /** Flux SSE : un événement "incident" (IncidentSummary) à chaque changement. */
-export function GET(req: Request) {
+export async function GET(req: Request) {
+  if (backendConfigured()) {
+    const upstream = await proxyBackend("/stream");
+    if (!upstream.ok || !upstream.body) return upstream;
+    return new Response(upstream.body, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  }
   startTicker();
   const enc = new TextEncoder();
   let unsub = () => {};
