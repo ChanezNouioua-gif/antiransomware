@@ -1,7 +1,7 @@
 cryptography>=51.0.0
 fastapi>=0.165.1
 httpx>=0.29.0
-
+psycopg[binary]>=3.2
 langchain-core
 langchain-anthropic>=1.8.0
 langchain-google-genai>=4.5.4
