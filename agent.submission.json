@@ -1,0 +1,41 @@
+{
+  "slug": "anti-ransomware",
+  "name": "Anti-Ransomware Agent",
+  "version": "1.0.0",
+  "description": "Detects ransomware activity and produces analyst incident reports.",
+  "filiere": "cybersecurite",
+  "category": "detection",
+  "developer_email": "a_benatmane@estin.dz",
+  "team_name": "111",
+  "base_url": "http://localhost:8091",
+  "pricing_model": "flat_monthly",
+  "price": 0,
+  "manifest": {
+    "slug": "anti-ransomware",
+    "name": "Anti-Ransomware Agent",
+    "version": "1.0.0",
+    "description": "Detects ransomware activity and produces analyst incident reports.",
+    "filiere": "cybersecurite",
+    "category": "detection",
+    "developer": {
+      "name": "Anfel Benatmane",
+      "email": "a_benatmane@estin.dz"
+    },
+    "team_name": "111",
+    "pricing_model": "flat_monthly",
+    "price": 0,
+    "endpoints": {
+      "base_url": "http://localhost:8091",
+      "health": "/health",
+      "activate": "/tenant/activate",
+      "deactivate": "/tenant/deactivate",
+      "status": "/tenant/{tenant_id}/status",
+      "config_schema": "/config-schema",
+      "exchange_notify": "/exchange/notify"
+    },
+    "produces": [],
+    "consumes": []
+  },
+  "produces": [],
+  "consumes": []
+}

@@ -46,9 +46,11 @@ The repository root exposes `agent.manifest.json`, `main.py`, a Dockerfile, and 
 
 Responses use `{ "status": "ok|error", "data": {...}|null, "error": "message"|null }`. SSE at `/stream` is the only non-envelope response. Tenant routes require `Authorization: Bearer <tenant_api_key>` and `X-Tenant-Id`. The `/health` and `/config-schema` routes are public.
 
+When webhook delivery is enabled, set `CORE_BASE_URL` and `AGENT_SECRET_KEY` in the backend process environment. The encryption secret is required at settings initialization if `CORE_BASE_URL` is configured; generate a strong random value and keep it stable across restarts. Re-activate existing tenants after configuring it so their API keys are encrypted for outbound delivery.
+
 ## Environment and Docker
 
-Copy `backend/.env.example` to `backend/.env` for local development. Important names: `APP_ENV`, `PORT`, `CORS_ORIGINS`, `DATABASE_URL`, `DRY_RUN`, `WATCHED_PATHS`, `CANARY_DIR`, `DEFAULT_TENANT_ID`, `CORE_BASE_URL`, `AGENT_SECRET_KEY`, and the existing LLM/ClamAV settings.
+Copy `backend/.env.example` to `backend/.env` for local development. Important names: `APP_ENV`, `PORT`, `CORS_ORIGINS`, `DATABASE_URL`, `DRY_RUN`, `WATCHED_PATHS`, `CANARY_DIR`, `CORE_BASE_URL`, `AGENT_SECRET_KEY`, and the existing LLM/ClamAV settings.
 
 Bash/Linux:
 

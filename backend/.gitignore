@@ -1,9 +1,16 @@
 .history/
 .env
 .env.*
+!.env.example
 !.env.example.history/
 .env
 
 __pycache__/
 *.pyc
 reporter_output.txt
+# Local database runtime files
+data/*.db-shm
+data/*.db-wal
+
+# Local canary and smoke-test files
+sandbox/watched/.canary/

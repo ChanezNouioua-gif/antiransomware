@@ -1,5 +1,7 @@
 """SQLite persistence for completed and in-flight incident workflow states."""
 
+from __future__ import annotations
+
 import json
 import sqlite3
 import threading
@@ -100,6 +102,18 @@ class IncidentStore:
                 )
                 """
             )
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                    tenant_id TEXT NOT NULL,
+                    incident_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, incident_id, event_type)
+                )
+                """
+            )
             self._db.commit()
 
     def save(self, state: dict[str, Any]) -> None:
@@ -130,41 +144,105 @@ class IncidentStore:
             )
             self._db.commit()
 
+    @staticmethod
+    def _decode_incident(row: sqlite3.Row) -> dict[str, Any]:
+        state = json.loads(row["state_json"])
+        state.setdefault("tenant_id", row["tenant_id"])
+        return state
+
     def get(self, incident_id: str, tenant_id: str = "demo") -> dict[str, Any] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT state_json FROM incidents WHERE incident_id = ? AND tenant_id = ?",
+                "SELECT state_json, tenant_id FROM incidents WHERE incident_id = ? AND tenant_id = ?",
                 (incident_id, tenant_id),
             ).fetchone()
-        return json.loads(row["state_json"]) if row else None
+        return self._decode_incident(row) if row else None
 
     def list(self, status: str | None = None, tenant_id: str | None = "demo") -> list[dict[str, Any]]:
         with self._lock:
             if tenant_id is None:
                 if status is None:
                     rows = self._db.execute(
-                        "SELECT state_json FROM incidents ORDER BY created_at DESC, incident_id"
+                        "SELECT state_json, tenant_id FROM incidents ORDER BY created_at DESC, incident_id"
                     ).fetchall()
                 else:
                     rows = self._db.execute(
-                        "SELECT state_json FROM incidents WHERE status = ? ORDER BY created_at DESC, incident_id",
+                        "SELECT state_json, tenant_id FROM incidents WHERE status = ? ORDER BY created_at DESC, incident_id",
                         (status,),
                     ).fetchall()
             elif status is None:
                 rows = self._db.execute(
-                    "SELECT state_json FROM incidents WHERE tenant_id = ? ORDER BY created_at DESC, incident_id",
+                    "SELECT state_json, tenant_id FROM incidents WHERE tenant_id = ? ORDER BY created_at DESC, incident_id",
                     (tenant_id,),
                 ).fetchall()
             else:
                 rows = self._db.execute(
                     """
-                    SELECT state_json FROM incidents
+                    SELECT state_json, tenant_id FROM incidents
                     WHERE status = ? AND tenant_id = ?
                     ORDER BY created_at DESC, incident_id
                     """,
                     (status, tenant_id),
                 ).fetchall()
-        return [json.loads(row["state_json"]) for row in rows]
+        return [self._decode_incident(row) for row in rows]
+
+    def active_tenant_ids(self) -> list[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT tenant_id FROM tenants WHERE state = 'running' ORDER BY tenant_id"
+            ).fetchall()
+        return [row["tenant_id"] for row in rows]
+
+    def incident_belongs_to_tenant(self, incident_id: str, tenant_id: str) -> bool:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM incidents WHERE incident_id = ? AND tenant_id = ?",
+                (incident_id, tenant_id),
+            ).fetchone()
+        return row is not None
+
+    def claim_webhook_delivery(self, tenant_id: str, incident_id: str, event_type: str) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            row = self._db.execute(
+                """
+                SELECT state FROM webhook_deliveries
+                WHERE tenant_id = ? AND incident_id = ? AND event_type = ?
+                """,
+                (tenant_id, incident_id, event_type),
+            ).fetchone()
+            if row and row["state"] in {"sending", "sent"}:
+                return False
+            self._db.execute(
+                """
+                INSERT INTO webhook_deliveries (tenant_id, incident_id, event_type, state, updated_at)
+                VALUES (?, ?, ?, 'sending', ?)
+                ON CONFLICT(tenant_id, incident_id, event_type) DO UPDATE SET
+                    state = 'sending', updated_at = excluded.updated_at
+                """,
+                (tenant_id, incident_id, event_type, now),
+            )
+            self._db.commit()
+        return True
+
+    def finish_webhook_delivery(
+        self, tenant_id: str, incident_id: str, event_type: str, delivered: bool
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                UPDATE webhook_deliveries SET state = ?, updated_at = ?
+                WHERE tenant_id = ? AND incident_id = ? AND event_type = ?
+                """,
+                (
+                    "sent" if delivered else "failed",
+                    datetime.now(timezone.utc).isoformat(),
+                    tenant_id,
+                    incident_id,
+                    event_type,
+                ),
+            )
+            self._db.commit()
 
     @staticmethod
     def hash_key(api_key: str) -> str:
@@ -237,13 +315,15 @@ class IncidentStore:
         with self._lock:
             self._db.execute("DELETE FROM incidents WHERE tenant_id = ?", (tenant_id,))
             self._db.execute("DELETE FROM tenant_events WHERE tenant_id = ?", (tenant_id,))
+            self._db.execute("DELETE FROM webhook_deliveries WHERE tenant_id = ?", (tenant_id,))
             self._db.execute("DELETE FROM tenants WHERE tenant_id = ?", (tenant_id,))
             self._db.commit()
 
     def get_encrypted_tenant_key(self, tenant_id: str) -> str | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT encrypted_api_key FROM tenants WHERE tenant_id = ?", (tenant_id,)
+                "SELECT encrypted_api_key FROM tenants WHERE tenant_id = ? AND state = 'running'",
+                (tenant_id,),
             ).fetchone()
         return row["encrypted_api_key"] if row else None
 

@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -27,7 +27,6 @@ class Settings(BaseSettings):
     dry_run: bool = True
     core_base_url: str | None = None
     agent_secret_key: SecretStr | None = None
-    default_tenant_id: str = "demo"
 
     # --- Monitor ---
     watched_paths: Annotated[list[Path], NoDecode] = [Path("./sandbox/watched")]
@@ -87,6 +86,12 @@ class Settings(BaseSettings):
     # --- Persistence ---
     database_url: str = "sqlite+aiosqlite:///./data/antiransom.db"
     checkpoint_db_path: Path = Path("./data/checkpoints.db")
+
+    @model_validator(mode="after")
+    def require_webhook_encryption_key(self):
+        if self.core_base_url and self.agent_secret_key is None:
+            raise ValueError("AGENT_SECRET_KEY is required when CORE_BASE_URL is configured.")
+        return self
 
     @field_validator("cors_origins", "ignored_patterns", mode="before")
     @classmethod

@@ -6,14 +6,14 @@
   "filiere": "cybersecurite",
   "category": "detection",
   "developer": {
-    "name": "MANUAL_ACTION_REQUIRED",
-    "email": "MANUAL_ACTION_REQUIRED"
+    "name": "Anfel Benatmane",
+    "email": "a_benatmane@estin.dz"
   },
-  "team_name": "MANUAL_ACTION_REQUIRED",
+  "team_name": "111",
   "pricing_model": "flat_monthly",
   "price": 0,
   "endpoints": {
-    "base_url": "http://anti-ransomware:8080",
+    "base_url": "http://anti-ransomware:8091",
     "health": "/health",
     "activate": "/tenant/activate",
     "deactivate": "/tenant/deactivate",

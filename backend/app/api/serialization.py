@@ -90,7 +90,7 @@ def incident_summary(state: dict[str, Any], settings: Settings) -> IncidentSumma
     verdict = investigation.get("verdict") or triage.get("verdict")
     return IncidentSummary(
         incident_id=public["incident_id"],
-        tenant_id=state.get("tenant_id") or "demo",
+        tenant_id=state.get("tenant_id") or "unassigned",
         created_at=alert.created_at,
         status=status,
         severity=Severity(severity) if severity else None,

@@ -42,25 +42,39 @@ async def _run_pipeline(
     while True:
         alert = await alert_queue.get()
         state = new_state(alert)
-        state["tenant_id"] = settings.default_tenant_id
+        active_tenants = store.active_tenant_ids()
+        if len(active_tenants) == 1:
+            state["tenant_id"] = active_tenants[0]
+        else:
+            state["tenant_id"] = "unassigned"
+            if len(active_tenants) > 1:
+                log.warning(
+                    "Incident %s has no unambiguous tenant context; webhook delivery skipped.",
+                    alert.id,
+                )
         try:
             store.save(state)
             broker.publish(incident_summary(state, settings))
-            try:
-                severity = getattr(state.get("triage"), "severity", None)
-                if severity is None:
-                    severity = getattr(state.get("alert").severity_hint, "value", state.get("alert").severity_hint)
-                await asyncio.to_thread(
-                    send_incident_webhook,
-                    store,
-                    settings,
-                    str(state.get("tenant_id") or "demo"),
-                    str(state["incident_id"]),
-                    getattr(state.get("status"), "value", state.get("status", "new")),
-                    severity,
-                )
-            except Exception:
-                log.warning("Best-effort webhook delivery raised unexpectedly.")
+            if state["tenant_id"] != "unassigned":
+                try:
+                    severity = getattr(state.get("triage"), "severity", None)
+                    if severity is None:
+                        severity = getattr(
+                            state.get("alert").severity_hint,
+                            "value",
+                            state.get("alert").severity_hint,
+                        )
+                    await asyncio.to_thread(
+                        send_incident_webhook,
+                        store,
+                        settings,
+                        str(state["tenant_id"]),
+                        str(state["incident_id"]),
+                        getattr(state.get("status"), "value", state.get("status", "new")),
+                        severity,
+                    )
+                except Exception:
+                    log.warning("Best-effort webhook delivery raised unexpectedly.")
             try:
                 from app.agents.graph import build_graph
 

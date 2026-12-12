@@ -243,8 +243,9 @@ def test_monitor_alert_enters_workflow_is_persisted_and_emits_updates(monkeypatc
     )
     settings = _settings()
     store = IncidentStore(settings.database_url)
+    store.activate_tenant("demo", "test-api-key", None, {"dry_run": True})
     broker = IncidentEventBroker()
-    subscriber = broker.subscribe()
+    subscriber = broker.subscribe("demo")
     alert = make_alert()
 
     async def process_alert():
@@ -266,5 +267,5 @@ def test_monitor_alert_enters_workflow_is_persisted_and_emits_updates(monkeypatc
         assert subscriber.get_nowait().status == IncidentStatus.NEW
         assert subscriber.get_nowait().status == IncidentStatus.RESOLVED
     finally:
-        broker.unsubscribe(subscriber)
+        broker.unsubscribe(subscriber, "demo")
         store.close()

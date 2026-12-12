@@ -109,6 +109,11 @@ def config_schema() -> dict:
 
 def _encrypt_api_key(settings, api_key: str) -> str | None:
     if settings.agent_secret_key is None:
+        if settings.core_base_url:
+            raise HTTPException(
+                status_code=503,
+                detail="Webhook encryption is unavailable; configure AGENT_SECRET_KEY.",
+            )
         return None
     secret = settings.agent_secret_key.get_secret_value().encode("utf-8")
     key = base64.urlsafe_b64encode(hashlib.sha256(secret).digest())

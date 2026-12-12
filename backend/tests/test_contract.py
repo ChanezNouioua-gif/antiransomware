@@ -1,19 +1,23 @@
 import json
 from pathlib import Path
-import httpx
 import base64
 import hashlib
+import asyncio
+
+import httpx
+import pytest
 from cryptography.fernet import Fernet
+from pydantic import ValidationError
 
 from fastapi.testclient import TestClient
 
 from app.api.store import IncidentStore
-from app.api.webhook import send_incident_webhook
-from app.api.webhook import map_severity
+from app.api.webhook import _decrypt_api_key, map_severity, send_incident_webhook
 from app.config import Settings
-from app.main import create_app
+from app.main import _run_pipeline, create_app
+from app.api.events import IncidentEventBroker
 from app.schemas import IncidentReport, Severity, Verdict
-from tests.fixtures.incident_fixtures import full_incident_state
+from tests.fixtures.incident_fixtures import full_incident_state, make_alert
 
 
 def _app(tmp_path):
@@ -57,6 +61,10 @@ def test_activation_status_deactivation_and_purge(tmp_path):
             "data": {"activated": True},
             "error": None,
         }
+        encrypted = app.state.incident_store.get_encrypted_tenant_key("tenant-a")
+        assert encrypted is not None
+        assert encrypted != "key-a"
+        assert _decrypt_api_key(app.state.settings, encrypted) == "key-a"
         status = client.get(
             "/tenant/tenant-a/status",
             headers={"X-Tenant-Id": "tenant-a", "Authorization": "Bearer key-a"},
@@ -138,33 +146,209 @@ def test_severity_mapping_and_webhook_payload(monkeypatch, tmp_path):
     assert map_severity("low") == "low"
     assert map_severity(None) == "info"
 
-    app = _app(tmp_path)
-    settings = app.state.settings if hasattr(app.state, "settings") else None
+    settings = Settings(
+        _env_file=None,
+        agent_secret_key="contract-test-secret",
+        core_base_url="http://core.local",
+    )
     store = IncidentStore(f"sqlite+aiosqlite:///{(tmp_path / 'webhook.db').as_posix()}")
-    if settings is None:
-        settings = Settings(_env_file=None, agent_secret_key="contract-test-secret", core_base_url="http://core.local")
     secret = b"contract-test-secret"
     key = base64.urlsafe_b64encode(hashlib.sha256(secret).digest())
     encrypted = Fernet(key).encrypt(b"key-a").decode("ascii")
     store.activate_tenant("tenant-a", "key-a", encrypted, {"dry_run": True})
-    calls = {}
+    state = full_incident_state()
+    state["tenant_id"] = "tenant-a"
+    state["incident_id"] = "incident-a"
+    store.save(state)
+    calls = {"count": 0}
 
     def fake_post(url, headers, json, timeout):
+        calls["count"] += 1
         calls["url"] = url
         calls["headers"] = headers
         calls["json"] = json
         return httpx.Response(200, request=httpx.Request("POST", url))
 
     monkeypatch.setattr("app.api.webhook.httpx.post", fake_post)
-    settings = settings.model_copy(update={"core_base_url": "http://core.local"})
     sent = send_incident_webhook(store, settings, "tenant-a", "incident-a", "resolved", "high")
     assert sent is True
     assert calls["json"]["severity"] == "high"
+    assert calls["json"]["event_type"] == "ransomware_incident_detected"
+    assert calls["json"]["data"] == {
+        "incident_id": "incident-a",
+        "status": "resolved",
+    }
     assert calls["headers"]["X-Tenant-Id"] == "tenant-a"
+    assert send_incident_webhook(store, settings, "tenant-a", "incident-a", "resolved", "high") is False
+    assert calls["count"] == 1
+    assert calls["json"]["data"]["incident_id"] == "incident-a"
+
+    second_state = full_incident_state()
+    second_state["tenant_id"] = "tenant-a"
+    second_state["incident_id"] = "incident-b"
+    store.save(second_state)
 
     def failing_post(*args, **kwargs):
+        calls["count"] += 1
         raise httpx.ConnectError("offline")
     monkeypatch.setattr("app.api.webhook.httpx.post", failing_post)
     monkeypatch.setattr("app.api.webhook.time.sleep", lambda _seconds: None)
     assert send_incident_webhook(store, settings, "tenant-a", "incident-b", "new", None) is False
+    assert calls["count"] == 4
+    store.close()
+
+
+def test_webhook_settings_require_encryption_secret():
+    with pytest.raises(ValidationError, match="AGENT_SECRET_KEY is required"):
+        Settings(_env_file=None, core_base_url="http://localhost:8000")
+
+
+def test_webhook_rejects_tenant_mismatch_and_keeps_keys_isolated(monkeypatch, tmp_path):
+    settings = Settings(
+        _env_file=None,
+        agent_secret_key="shared-encryption-secret",
+        core_base_url="http://core.local",
+    )
+    store = IncidentStore(f"sqlite+aiosqlite:///{(tmp_path / 'isolation.db').as_posix()}")
+    fernet_key = base64.urlsafe_b64encode(hashlib.sha256(b"shared-encryption-secret").digest())
+    cipher = Fernet(fernet_key)
+    store.activate_tenant("company-a", "key-a", cipher.encrypt(b"key-a").decode(), {})
+    store.activate_tenant("company-b", "key-b", cipher.encrypt(b"key-b").decode(), {})
+
+    state_a = full_incident_state()
+    state_a.update(tenant_id="company-a", incident_id="incident-a")
+    state_b = full_incident_state()
+    state_b.update(tenant_id="company-b", incident_id="incident-b")
+    store.save(state_a)
+    store.save(state_b)
+    calls = []
+
+    def fake_post(url, headers, json, timeout):
+        calls.append(headers)
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("app.api.webhook.httpx.post", fake_post)
+    assert not send_incident_webhook(store, settings, "company-a", "incident-b", "new", "high")
+    assert send_incident_webhook(store, settings, "company-a", "incident-a", "new", "high")
+    assert send_incident_webhook(store, settings, "company-b", "incident-b", "new", "high")
+    assert [headers["Authorization"] for headers in calls] == ["Bearer key-a", "Bearer key-b"]
+    assert [headers["X-Tenant-Id"] for headers in calls] == ["company-a", "company-b"]
+    store.close()
+
+
+def test_pipeline_sends_one_webhook_after_persistence_and_survives_core_outage(
+    monkeypatch, tmp_path
+):
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        watched_paths=[],
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'pipeline.db').as_posix()}",
+        core_base_url="http://core.local",
+        agent_secret_key="pipeline-test-secret",
+    )
+    store = IncidentStore(settings.database_url)
+    secret_key = base64.urlsafe_b64encode(hashlib.sha256(b"pipeline-test-secret").digest())
+    encrypted = Fernet(secret_key).encrypt(b"pipeline-api-key").decode()
+    store.activate_tenant("company-uuid", "pipeline-api-key", encrypted, {})
+    broker = IncidentEventBroker()
+
+    class TestWorkflow:
+        def invoke(self, state):
+            state["status"] = "resolved"
+            return state
+
+    import app.agents.graph
+
+    monkeypatch.setattr(app.agents.graph, "build_graph", lambda settings: TestWorkflow())
+    sent = []
+
+    def successful_post(url, headers, json, timeout):
+        assert store.incident_belongs_to_tenant(json["data"]["incident_id"], "company-uuid")
+        sent.append((headers, json))
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("app.api.webhook.httpx.post", successful_post)
+
+    async def process_twice(alert):
+        queue = asyncio.Queue()
+        worker = asyncio.create_task(_run_pipeline(queue, store, broker, settings))
+        await queue.put(alert)
+        await queue.put(alert)
+        await asyncio.wait_for(queue.join(), timeout=5)
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    alert = make_alert()
+    asyncio.run(process_twice(alert))
+    saved = store.get(alert.id, "company-uuid")
+    assert saved is not None
+    assert saved["tenant_id"] == "company-uuid"
+    assert len(sent) == 1
+    assert sent[0][0]["Authorization"] == "Bearer pipeline-api-key"
+
+    def unavailable_post(url, headers, json, timeout):
+        raise httpx.ConnectError("unavailable")
+
+    monkeypatch.setattr("app.api.webhook.httpx.post", unavailable_post)
+    second_alert = make_alert().model_copy(update={"id": "outage-incident"})
+
+    async def process_once(alert):
+        queue = asyncio.Queue()
+        worker = asyncio.create_task(_run_pipeline(queue, store, broker, settings))
+        await queue.put(alert)
+        await asyncio.wait_for(queue.join(), timeout=5)
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    monkeypatch.setattr("app.api.webhook.time.sleep", lambda _seconds: None)
+    asyncio.run(process_once(second_alert))
+    assert store.get(second_alert.id, "company-uuid") is not None
+    assert store.claim_webhook_delivery(
+        "company-uuid", second_alert.id, "ransomware_incident_detected"
+    ) is True
+    store.close()
+
+
+def test_pipeline_does_not_guess_when_multiple_tenants_are_active(monkeypatch, tmp_path):
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        watched_paths=[],
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'ambiguous.db').as_posix()}",
+    )
+    store = IncidentStore(settings.database_url)
+    store.activate_tenant("company-a", "key-a", None, {})
+    store.activate_tenant("company-b", "key-b", None, {})
+    broker = IncidentEventBroker()
+
+    def unexpected_webhook(*args, **kwargs):
+        raise AssertionError("Should not send without an unambiguous tenant.")
+
+    monkeypatch.setattr("app.main.send_incident_webhook", unexpected_webhook)
+
+    class TestWorkflow:
+        def invoke(self, state):
+            return state
+
+    import app.agents.graph
+
+    monkeypatch.setattr(app.agents.graph, "build_graph", lambda settings: TestWorkflow())
+
+    async def process(alert):
+        queue = asyncio.Queue()
+        worker = asyncio.create_task(_run_pipeline(queue, store, broker, settings))
+        await queue.put(alert)
+        await asyncio.wait_for(queue.join(), timeout=5)
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    alert = make_alert().model_copy(update={"id": "ambiguous-tenant-alert"})
+    asyncio.run(process(alert))
+    state = store.get(alert.id, "unassigned")
+    assert state is not None
+    assert state["tenant_id"] == "unassigned"
     store.close()
