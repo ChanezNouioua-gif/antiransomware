@@ -28,7 +28,7 @@ class Database:
             )
             self.connection.row_factory = sqlite3.Row
 
-        elif database_url.startswith(("postgresql://", "postgresql+psycopg://")):
+        elif database_url.startswith(("postgresql://", "postgresql+psycopg2://")):
 
 
             url = database_url.replace(
