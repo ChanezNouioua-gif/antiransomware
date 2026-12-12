@@ -11,8 +11,53 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
-
+import psycopg
+from psycopg.rows import dict_row
 from pydantic import BaseModel
+class Database:
+    """Small database adapter supporting SQLite and PostgreSQL."""
+
+    def __init__(self, database_url: str):
+        self.is_sqlite = database_url.startswith("sqlite")
+
+        if self.is_sqlite:
+            self.connection = sqlite3.connect(
+                _database_file(database_url),
+                check_same_thread=False,
+                timeout=30,
+            )
+            self.connection.row_factory = sqlite3.Row
+
+        elif database_url.startswith(("postgresql://", "postgresql+psycopg://")):
+
+
+            url = database_url.replace(
+                "postgresql+psycopg://",
+                "postgresql://",
+                1,
+            )
+
+            self.connection = psycopg.connect(
+                url,
+                row_factory=dict_row,
+                connect_timeout=30,
+            )
+
+        else:
+            raise ValueError("Unsupported DATABASE_URL.")
+
+    def execute(self, query: str, params=()):
+        if not self.is_sqlite:
+            query = query.replace("?", "%s")
+
+        return self.connection.execute(query, params)
+
+    def commit(self):
+        self.connection.commit()
+
+    def close(self):
+        self.connection.close()
+
 
 
 def _database_file(database_url: str) -> str:
@@ -48,50 +93,61 @@ class IncidentStore:
     """Thread-safe SQLite store; state snapshots use the existing Pydantic schemas."""
 
     def __init__(self, database_url: str):
-        self._lock = threading.RLock()
-        self._db = sqlite3.connect(
-            _database_file(database_url),
-            check_same_thread=False,
-            timeout=30,
-        )
-        self._db.row_factory = sqlite3.Row
-        with self._lock:
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS incidents (
-                    incident_id TEXT PRIMARY KEY,
-                    created_at TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    state_json TEXT NOT NULL,
-                    tenant_id TEXT NOT NULL DEFAULT 'demo'
-                )
-                """
+       self._lock = threading.RLock()
+       self._db = Database(database_url)
+
+       with self._lock:
+
+           if self._db.is_sqlite:
+               self._db.execute("PRAGMA journal_mode=WAL")
+
+           self._db.execute("""
+            CREATE TABLE IF NOT EXISTS incidents (
+                incident_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                tenant_id TEXT NOT NULL DEFAULT 'demo'
             )
+        """)
+
+           if self._db.is_sqlite:
             columns = {
-                row["name"] for row in self._db.execute("PRAGMA table_info(incidents)").fetchall()
+                row["name"]
+                for row in self._db.execute(
+                    "PRAGMA table_info(incidents)"
+                ).fetchall()
             }
+
             if "tenant_id" not in columns:
-                self._db.execute(
-                    "ALTER TABLE incidents ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'demo'"
-                )
-                self._db.execute(
-                    "UPDATE incidents SET tenant_id = 'demo' WHERE tenant_id IS NULL OR tenant_id = ''"
-                )
-            self._db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS tenants (
-                    tenant_id TEXT PRIMARY KEY,
-                    api_key_hash TEXT NOT NULL,
-                    encrypted_api_key TEXT,
-                    config_json TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    activated_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
+                self._db.execute("""
+                    ALTER TABLE incidents
+                    ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'demo'
+                """)
+           else:
+            self._db.execute("""
+                ALTER TABLE incidents
+                ADD COLUMN IF NOT EXISTS tenant_id
+                TEXT NOT NULL DEFAULT 'demo'
+            """)
+           self._db.execute("""
+            UPDATE incidents
+            SET tenant_id = 'demo'
+            WHERE tenant_id IS NULL OR tenant_id = ''
+        """)
+
+           self._db.execute("""
+            CREATE TABLE IF NOT EXISTS tenants (
+                tenant_id TEXT PRIMARY KEY,
+                api_key_hash TEXT NOT NULL,
+                encrypted_api_key TEXT,
+                config_json TEXT NOT NULL,
+                state TEXT NOT NULL,
+                activated_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             )
-            self._db.execute(
+        """)
+           self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tenant_events (
                     event_id TEXT PRIMARY KEY,
@@ -102,7 +158,7 @@ class IncidentStore:
                 )
                 """
             )
-            self._db.execute(
+           self._db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS webhook_deliveries (
                     tenant_id TEXT NOT NULL,
@@ -114,7 +170,7 @@ class IncidentStore:
                 )
                 """
             )
-            self._db.commit()
+           self._db.commit()
 
     def save(self, state: dict[str, Any]) -> None:
         tenant_id = str(state.get("tenant_id") or "demo")
