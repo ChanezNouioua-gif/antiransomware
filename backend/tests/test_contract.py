@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.api.store import IncidentStore
 from app.api.webhook import _decrypt_api_key, map_severity, send_incident_webhook
 from app.config import Settings
-from app.main import _run_pipeline, create_app
+from app.main import _incident_tenant_id, _run_pipeline, create_app
 from app.api.events import IncidentEventBroker
 from app.schemas import IncidentReport, Severity, Verdict
 from tests.fixtures.incident_fixtures import full_incident_state, make_alert
@@ -254,9 +254,9 @@ def test_pipeline_sends_one_webhook_after_persistence_and_survives_core_outage(
     broker = IncidentEventBroker()
 
     class TestWorkflow:
-        def invoke(self, state):
-            state["status"] = "resolved"
-            return state
+        def stream(self, state, stream_mode):
+            assert stream_mode == "values"
+            yield {**state, "status": "resolved"}
 
     import app.agents.graph
 
@@ -330,8 +330,9 @@ def test_pipeline_does_not_guess_when_multiple_tenants_are_active(monkeypatch, t
     monkeypatch.setattr("app.main.send_incident_webhook", unexpected_webhook)
 
     class TestWorkflow:
-        def invoke(self, state):
-            return state
+        def stream(self, state, stream_mode):
+            assert stream_mode == "values"
+            yield state
 
     import app.agents.graph
 
@@ -352,3 +353,61 @@ def test_pipeline_does_not_guess_when_multiple_tenants_are_active(monkeypatch, t
     assert state is not None
     assert state["tenant_id"] == "unassigned"
     store.close()
+
+
+def test_configured_monitor_tenant_is_used_when_multiple_tenants_are_active():
+    active_tenants = ["company-a", "company-b"]
+
+    assert _incident_tenant_id(active_tenants, "company-b") == "company-b"
+    assert _incident_tenant_id(active_tenants, "inactive-company") == "unassigned"
+    assert _incident_tenant_id(active_tenants, None) == "unassigned"
+
+
+def test_pipeline_persists_configured_tenant_for_dashboard_refresh(monkeypatch, tmp_path):
+    settings = Settings(
+        _env_file=None,
+        watched_paths=[],
+        monitor_tenant_id="dashboard-tenant",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'dashboard.db').as_posix()}",
+    )
+    store = IncidentStore(settings.database_url)
+    store.activate_tenant("dashboard-tenant", "dashboard-key", None, {})
+    broker = IncidentEventBroker()
+    monkeypatch.setattr("app.main.send_incident_webhook", lambda *args, **kwargs: None)
+
+    class TestWorkflow:
+        def stream(self, state, stream_mode):
+            assert stream_mode == "values"
+            yield state
+
+    import app.agents.graph
+
+    monkeypatch.setattr(app.agents.graph, "build_graph", lambda settings: TestWorkflow())
+
+    alert = make_alert().model_copy(update={"id": "dashboard-tenant-alert"})
+
+    async def process_once():
+        queue = asyncio.Queue()
+        worker = asyncio.create_task(_run_pipeline(queue, store, broker, settings))
+        await queue.put(alert)
+        await asyncio.wait_for(queue.join(), timeout=5)
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    asyncio.run(process_once())
+    assert store.get(alert.id, "dashboard-tenant")["tenant_id"] == "dashboard-tenant"
+    store.close()
+
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.get(
+            "/incidents",
+            headers={
+                "X-Tenant-Id": "dashboard-tenant",
+                "Authorization": "Bearer dashboard-key",
+            },
+        )
+
+    assert response.status_code == 200
+    assert [item["incident_id"] for item in response.json()["data"]] == [alert.id]

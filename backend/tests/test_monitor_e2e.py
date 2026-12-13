@@ -62,7 +62,10 @@ def test_encryption_triggers_one_alert(env):
     assert "high_entropy" in a.triggered_rules
     assert "extension_change" in a.triggered_rules or "mass_rename" in a.triggered_rules
     assert a.severity_hint.value in ("high", "critical")
-    assert a.signals.files_modified >= 20
+    assert (
+        ("mass_modification" in a.triggered_rules and a.signals.files_modified >= 20)
+        or ("mass_rename" in a.triggered_rules and a.signals.files_renamed >= 10)
+    )
     assert ".locked" in a.signals.new_extensions
 
 

@@ -23,6 +23,8 @@ npm run dev
 
 Le front appelle toujours `/api/...`. Les routes Next du serveur ajoutent `X-Tenant-Id` et `Authorization` depuis les variables server-only `DASHBOARD_TENANT_ID` et `DASHBOARD_API_KEY`; aucune clé n'est envoyée au bundle navigateur. Sans `API_BASE_URL`, les routes locales de démonstration restent disponibles.
 
+Pour les alertes créées par le monitor, configure aussi `MONITOR_TENANT_ID` côté backend avec le même tenant ID que `DASHBOARD_TENANT_ID`. Le backend ne déplace jamais automatiquement des incidents existants d'un tenant vers un autre.
+
 ## Contrat attendu du backend
 
 | Méthode | Route | Réponse |

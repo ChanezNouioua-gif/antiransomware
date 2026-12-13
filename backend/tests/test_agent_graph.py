@@ -1,4 +1,5 @@
 from __future__ import annotations
+import pytest
 from app.agents.nodes import respondar as responder_module
 from app.agents import graph as graph_module
 from app.agents.nodes import investigator as investigator_module
@@ -57,9 +58,12 @@ def test_graph_runs_triage_investigation_response_and_report(monkeypatch):
     ])
 
     workflow = graph_module.build_graph(llm=llm, settings=_settings())
-    result = workflow.invoke(new_state(fx.make_alert()))
+    state = new_state(fx.make_alert())
+    state["tenant_id"] = "company-uuid"
+    result = workflow.invoke(state)
 
     assert llm.call_count == 3
+    assert result["tenant_id"] == "company-uuid"
     assert result["triage"].verdict == Verdict.RANSOMWARE
     assert result["investigation"].verdict == Verdict.RANSOMWARE
 
@@ -109,10 +113,28 @@ def test_confident_benign_triage_skips_investigation_and_response():
     assert llm.call_count == 2
 
 
-def test_triage_llm_failure_is_preserved_through_the_graph(monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(
+            type("QuotaExceededError", (RuntimeError,), {"status_code": 429})(
+                "provider quota exhausted"
+            ),
+            id="quota",
+        ),
+        pytest.param(TimeoutError("provider timed out"), id="timeout"),
+        pytest.param(
+            type("InvalidApiKeyError", (PermissionError,), {"status_code": 401})(
+                "provider rejected credentials"
+            ),
+            id="invalid-key",
+        ),
+    ],
+)
+def test_triage_llm_failure_is_preserved_through_the_graph(monkeypatch, caplog, error):
     _disable_external_investigation_tools(monkeypatch)
     llm = FakeLLM([
-        RuntimeError("provider unavailable"),
+        error,
         fx.make_investigation(),
         fx.draft_for_full_incident(),
     ])
@@ -121,6 +143,32 @@ def test_triage_llm_failure_is_preserved_through_the_graph(monkeypatch):
     result = workflow.invoke(new_state(fx.make_alert()))
 
     assert result["triage"].verdict == Verdict.UNKNOWN
+    assert result["status"] != IncidentStatus.NEW
     assert result["investigation"] is not None
     assert result["report"] is not None
-    assert "triage_llm_failed: RuntimeError" in result["error"]
+    assert f"triage_llm_failed: {type(error).__name__}" in result["error"]
+    assert f"triage_failed: {type(error).__name__}" in {
+        entry.event for entry in result["audit_log"]
+    }
+    triage_audit = next(entry for entry in result["audit_log"] if entry.event == "triage_completed")
+    assert triage_audit.detail["llm_failed"] is True
+    assert f"Triage LLM failed ({type(error).__name__}); continuing to investigation." in caplog.text
+    assert str(error) not in caplog.text
+
+
+def test_missing_triage_key_is_caught_inside_the_node(monkeypatch):
+    _disable_external_investigation_tools(monkeypatch)
+    settings = _settings()
+    workflow = graph_module.build_graph(settings=settings)
+
+    result = workflow.invoke(new_state(fx.make_alert()))
+
+    assert result["triage"].verdict == Verdict.UNKNOWN
+    assert result["triage"].needs_investigation is True
+    assert result["investigation"] is not None
+    assert result["report"] is not None
+    assert result["status"] != IncidentStatus.NEW
+    assert any(
+        entry.event == "triage_failed: RuntimeError"
+        for entry in result["audit_log"]
+    )

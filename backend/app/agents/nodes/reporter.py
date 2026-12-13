@@ -1694,19 +1694,11 @@ def _coerce_draft(raw: Any) -> ReportDraft:
     return ReportDraft.model_validate(raw)
 
 
-_SECRET_RE = re.compile(r"\b(?:xai|gsk|sk)[-_][A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{20,}")
-
-
-def _error_reason(exc: BaseException, limit: int = 300) -> str:
-    """Message d'erreur lisible : ajoute l'explication du fournisseur (corps de la réponse HTTP,
-    souvent masquée par LangChain) et masque toute clé API qui y apparaîtrait."""
-    parts = [f"{type(exc).__name__}: {str(exc)[:limit]}"]
-    cause = exc.__cause__ or exc.__context__
-    if cause is not None:
-        body = getattr(cause, "body", None) or getattr(cause, "message", None)
-        if body:
-            parts.append(f"provider said: {str(body)[:limit]}")
-    return _SECRET_RE.sub("[redacted]", " | ".join(parts))
+def _error_reason(exc: BaseException) -> str:
+    """Keep provider error messages and possible credentials out of incident data."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None) or getattr(exc, "status_code", None)
+    return f"{type(exc).__name__} (HTTP {status})" if status else type(exc).__name__
 
 
 def generate_draft(
@@ -1724,10 +1716,15 @@ def generate_draft(
         except Exception as exc:  # noqa: BLE001 - toute erreur LLM/validation déclenche une nouvelle tentative
             kind = "invalid_output" if isinstance(exc, (ValidationError, ValueError)) else "call_error"
             reason = _error_reason(exc)
-            logger.warning("reporter attempt %d/%d failed (%s)", attempt, max_attempts, kind)
+            logger.warning(
+                "Reporter LLM attempt %d/%d failed (%s).",
+                attempt,
+                max_attempts,
+                type(exc).__name__,
+            )
             rejected.append({"attempt": attempt, "kind": kind, "reasons": [reason]})
             feedback = [f"the previous output was invalid or the call failed ({reason})"]
-            if kind == "call_error" and attempt < max_attempts and RETRY_DELAY_SECONDS > 0:
+            if attempt < max_attempts and RETRY_DELAY_SECONDS > 0:
                 time.sleep(RETRY_DELAY_SECONDS)
             continue
 
@@ -1789,7 +1786,11 @@ def run_reporter(
         try:
             client = llm if llm is not None else _build_default_llm(settings)
         except Exception as exc:  # noqa: BLE001 - clé absente, paquet manquant...
-            problems.append(f"LLM unavailable ({type(exc).__name__}: {str(exc)[:200]})")
+            logger.warning(
+                "Reporter client initialization failed (%s); using deterministic fallback.",
+                type(exc).__name__,
+            )
+            problems.append(f"LLM unavailable ({type(exc).__name__})")
         else:
             draft, rejected, attempts = generate_draft(evidence, client, settings)
             if draft is None:
@@ -1802,10 +1803,10 @@ def run_reporter(
     try:
         report = assemble_report(state, evidence, draft)
     except Exception as exc:  # noqa: BLE001
-        logger.exception("report assembly failed")
+        logger.warning("Report assembly failed (%s).", type(exc).__name__)
         problems.append(f"report assembly failed ({type(exc).__name__})")
         mode = "minimal"
-        report = _minimal_report(state, str(exc))
+        report = _minimal_report(state, type(exc).__name__)
 
     audit = [
         AuditEntry(

@@ -32,7 +32,8 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
 def _safe_str(value: Any, limit: int = 500) -> str:
     try:
         return str(value)[:limit]
-    except Exception:
+    except Exception as exc:
+        log.warning("Investigator could not stringify a value (%s).", type(exc).__name__)
         return "<unprintable>"
 
 
@@ -106,6 +107,7 @@ def _collect_clamav(paths: list[str]) -> dict[str, Any]:
     try:
         from app.monitor.clamav import ClamAVClient
     except Exception as exc:
+        log.warning("Investigator ClamAV import failed (%s).", type(exc).__name__)
         return {"status": "client_import_failed", "error": _safe_str(exc, 300), "results": []}
     try:
         client = ClamAVClient()
@@ -121,7 +123,10 @@ def _collect_clamav(paths: list[str]) -> dict[str, Any]:
             status = "partial_or_error"
         return {"status": status, "results": rows}
     except Exception as exc:
-        log.exception("Investigator ClamAV evidence collection failed")
+        log.warning(
+            "Investigator ClamAV evidence collection failed (%s).",
+            type(exc).__name__,
+        )
         return {"status": "error", "error": _safe_str(exc, 300), "results": []}
 
 
@@ -144,7 +149,10 @@ def _collect_baseline(paths: list[str]) -> dict[str, Any]:
             baseline.close()
         return {"status": "completed", "results": rows}
     except Exception as exc:
-        log.exception("Investigator baseline collection failed")
+        log.warning(
+            "Investigator baseline collection failed (%s).",
+            type(exc).__name__,
+        )
         return {"status": "error", "error": _safe_str(exc, 300), "results": []}
 
 
@@ -289,8 +297,11 @@ def investigator_node(
         from app.schemas import AuditEntry
         audit_entries.append(AuditEntry(actor="investigator", event="investigation_started",
                                        detail={"incident_id": _safe_str(incident_id), "path_count": len(paths)}))
-    except Exception:
-        log.warning("Could not construct AuditEntry for investigation_started; check schema.")
+    except Exception as exc:
+        log.warning(
+            "Could not construct investigation_started audit entry (%s).",
+            type(exc).__name__,
+        )
     try:
         evidence = _prepare_evidence(alert, state.get("triage"), paths)
 
@@ -300,8 +311,8 @@ def investigator_node(
             ), True
         except Exception as exc:
             log.warning(
-                "LLM investigation unavailable; deterministic fallback used: %s",
-                exc,
+                "Investigator LLM call failed (%s); deterministic fallback used.",
+                type(exc).__name__,
             )
             result, llm_used = _make_fallback_result(evidence), False
 
@@ -312,18 +323,27 @@ def investigator_node(
                                            detail={"incident_id": _safe_str(incident_id), "llm_used": llm_used,
                                                    "verdict": _enum_value(result.verdict), "confidence": result.confidence,
                                                    "finding_count": len(result.findings)}))
-        except Exception:
-            log.warning("Could not construct AuditEntry for investigation_completed; check schema.")
+        except Exception as exc:
+            log.warning(
+                "Could not construct investigation_completed audit entry (%s).",
+                type(exc).__name__,
+            )
         return {"investigation": result, "audit_log": audit_entries}
     except Exception as exc:
-        log.exception("Investigator node failed")
+        log.warning("Investigator node failed (%s).", type(exc).__name__)
         try:
             from app.schemas import AuditEntry
             audit_entries.append(AuditEntry(actor="investigator", event="investigation_failed",
-                                           detail={"incident_id": _safe_str(incident_id), "error": _safe_str(exc, 300)}))
-        except Exception:
-            pass
-        return {"error": f"Investigator failed: {_safe_str(exc, 500)}", "audit_log": audit_entries}
+                                           detail={"incident_id": _safe_str(incident_id), "error_type": type(exc).__name__}))
+        except Exception as audit_exc:
+            log.warning(
+                "Could not construct investigation_failed audit entry (%s).",
+                type(audit_exc).__name__,
+            )
+        return {
+            "error": f"Investigator failed ({type(exc).__name__}).",
+            "audit_log": audit_entries,
+        }
 
 
 def make_investigator_node(llm: Any | None = None, settings: Settings | None = None):

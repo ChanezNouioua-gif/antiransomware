@@ -60,7 +60,7 @@ def get_llm(
         "model": model_name,
         "temperature": 0,
         "timeout": settings.llm_timeout_seconds,
-        "max_retries": settings.llm_max_retries,
+        "max_retries": 0 if agent_name == "reporter" else settings.llm_max_retries,
         "rate_limiter": InMemoryRateLimiter(
             requests_per_second=settings.llm_requests_per_minute / 60
         ),

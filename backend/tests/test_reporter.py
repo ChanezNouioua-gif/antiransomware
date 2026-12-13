@@ -699,18 +699,20 @@ def test_async_node():
     assert asyncio.iscoroutinefunction(areporter_node) and callable(reporter_node)
 
 
-def test_provider_error_body_is_surfaced_and_secrets_are_redacted():
+def test_provider_error_is_classified_without_persisting_body_or_secrets():
     class FakeAPIError(Exception):
         pass
 
     cause = FakeAPIError("raw")
     cause.body = {"error": "Incorrect API key provided: xai-abcdef1234567890"}
     exc = RuntimeError("Error code: 400")
+    exc.status_code = 400
     exc.__cause__ = cause
     update = run(fx.full_incident_state(), FakeLLM([exc]), llm_max_retries=0)
     reasons = events(update, "report_attempt_rejected")[0].detail["reasons"][0]
-    assert "Incorrect API key provided" in reasons
-    assert "xai-abcdef1234567890" not in reasons and "[redacted]" in reasons
+    assert reasons == "RuntimeError (HTTP 400)"
+    assert "Incorrect API key provided" not in reasons
+    assert "xai-abcdef1234567890" not in reasons
 
 
 def test_exotic_unicode_is_normalised_to_ascii():

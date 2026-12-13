@@ -80,19 +80,21 @@ def make_triage_node(
 ) -> Callable[[IncidentState], dict]:
     """Construit le nœud. Usage dans graph.py : graph.add_node("triage", make_triage_node()).
 
-    Le LLM est créé ICI (au démarrage) : une clé API manquante échoue tout de suite,
-    avec un message clair, et non au milieu d'un incident.
+    Le client est construit pendant le nœud afin que sa configuration puisse
+    échouer en sécurité via le même fallback que les erreurs d'appel.
     """
     settings = settings or get_settings()
-    #structured = (llm or get_llm(settings)).with_structured_output(TriageResult)
-    structured = (llm or get_llm("triage", settings)).with_structured_output(TriageResult)
 
     def triage_node(state: IncidentState) -> dict:
         alert = state["alert"]
         error: str | None = None
+        failure_type: str | None = None
         corrections: list[str] = []
 
         try:
+            structured = (llm or get_llm("triage", settings)).with_structured_output(
+                TriageResult
+            )
             raw = structured.invoke(
                 [("system", SYSTEM_PROMPT), ("user", build_triage_input(alert))]
             )
@@ -102,31 +104,43 @@ def make_triage_node(
                 note = " [Garde-fou : " + "; ".join(corrections) + "]"
                 result = result.model_copy(update={"reasoning": result.reasoning + note})
         except Exception as exc:  # panne réseau, quota, réponse invalide...
-            log.exception("Triage LLM en échec pour l'alerte %s", alert.id)
+            log.warning("Triage LLM failed (%s); continuing to investigation.", type(exc).__name__)
             error = f"triage_llm_failed: {type(exc).__name__}"
+            failure_type = type(exc).__name__
             result = fallback_result(alert, type(exc).__name__)
 
         false_positive = error is None and is_false_positive(result, alert, settings)
         # needs_investigation est fixé par le code, pas par le LLM.
         result = result.model_copy(update={"needs_investigation": not false_positive})
 
+        audit_log = [
+            AuditEntry(
+                actor="triage",
+                event="triage_completed",
+                detail={
+                    "verdict": result.verdict.value,
+                    "confidence": result.confidence,
+                    "severity": result.severity.value,
+                    "false_positive": false_positive,
+                    "guardrails": corrections,
+                    "llm_failed": error is not None,
+                },
+            )
+        ]
+        if failure_type:
+            audit_log.insert(
+                0,
+                AuditEntry(
+                    actor="triage",
+                    event=f"triage_failed: {failure_type}",
+                    detail={"error_type": failure_type},
+                ),
+            )
+
         update: dict = {
             "triage": result,
             "status": IncidentStatus.FALSE_POSITIVE if false_positive else IncidentStatus.INVESTIGATING,
-            "audit_log": [
-                AuditEntry(
-                    actor="triage",
-                    event="triage_completed",
-                    detail={
-                        "verdict": result.verdict.value,
-                        "confidence": result.confidence,
-                        "severity": result.severity.value,
-                        "false_positive": false_positive,
-                        "guardrails": corrections,
-                        "llm_failed": error is not None,
-                    },
-                )
-            ],
+            "audit_log": audit_log,
         }
         if error:
             update["error"] = error

@@ -31,6 +31,12 @@ Errors use FastAPI's `{"detail": "..."}` response shape. Invalid status or ident
 
 The frontend's existing API contract is preserved: it calls `/health`, `/incidents`, `/incidents/{id}`, `/incidents/{id}/approve`, and `/stream`. The dedicated overview, validation, and report read endpoints are also available. Full configured watched-root paths are redacted from responses; process command-line arguments are omitted and executable paths are reduced to their basename.
 
+## Tenant routing and persistence
+
+- Set `MONITOR_TENANT_ID` to the tenant ID used by the dashboard when more than one tenant is active. The monitor assigns new alerts only to that active tenant; an inactive or missing configured tenant remains `unassigned` rather than leaking data across tenants.
+- Relative SQLite `DATABASE_URL` paths resolve from the backend directory, regardless of the directory used to launch Uvicorn. Docker Compose keeps `/app/data` on its named volume.
+- Existing incidents retain their stored tenant IDs. They are not automatically transferred when dashboard tenant configuration changes.
+
 ## Safety and current workflow limits
 
 - `DRY_RUN` defaults to `true`. The existing response node proposes actions; this API does not expose a simulation trigger or an action executor.

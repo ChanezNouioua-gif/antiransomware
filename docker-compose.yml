@@ -11,6 +11,7 @@ services:
       DRY_RUN: "true"
       CORS_ORIGINS: "http://localhost:3000"
       WATCHED_PATHS: "/app/sandbox/watched"
+      MONITOR_TENANT_ID: "${MONITOR_TENANT_ID:-demo}"
     volumes:
       - antiransom-data:/app/data
       - ./sandbox:/app/sandbox

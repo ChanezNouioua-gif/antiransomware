@@ -25,6 +25,7 @@ class IncidentState(TypedDict, total=False):
     # --- Entrée (fournie au lancement du graphe) ---
     incident_id: str
     alert: Alert
+    tenant_id: str
 
     # --- Progression ---
     status: IncidentStatus
